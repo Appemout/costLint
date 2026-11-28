@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -26,8 +27,9 @@ def main():
         "scan", help="Scan Python files for cost leaks"
     )
     scan_parser.add_argument(
-        "target_path",
-        help="Python file or directory to scan",
+        "target_paths",
+        nargs="+",
+        help="Python file(s) or directory/directories to scan",
     )
     scan_parser.add_argument(
         "--runs",
@@ -69,26 +71,32 @@ def main():
 
 def _handle_scan(args) -> int:
     """Handle the scan command."""
-    target_path = Path(args.target_path)
+    target_paths = [Path(p) for p in args.target_paths]
 
-    if not target_path.exists():
-        print(f"Error: Path does not exist: {target_path}", file=sys.stderr)
-        return 1
+    # Verify all paths exist
+    for target_path in target_paths:
+        if not target_path.exists():
+            print(f"Error: Path does not exist: {target_path}", file=sys.stderr)
+            return 1
 
     # Create output directory
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"Scanning: {target_path}")
+    print(f"Scanning: {', '.join(str(p) for p in target_paths)}")
     print(f"Estimated runs/month: {args.runs:,}")
     print()
 
-    # Scan for findings
-    findings = scan_path(str(target_path))
-    print(f"Found {len(findings)} cost leak findings")
+    # Scan all paths and aggregate findings
+    all_findings = []
+    for target_path in target_paths:
+        findings = scan_path(str(target_path))
+        all_findings.extend(findings)
+    
+    print(f"Found {len(all_findings)} cost leak findings")
 
     # Estimate costs
-    findings, cost_summary = estimate_costs(findings, runs_per_month=args.runs)
+    findings, cost_summary = estimate_costs(all_findings, runs_per_month=args.runs)
 
     # Generate patches if requested
     patches = []
@@ -98,7 +106,10 @@ def _handle_scan(args) -> int:
         print(f"Generated {len(patches)} patches")
 
     # Build report
-    scanned_files = 1 if target_path.is_file() else _count_py_files(target_path)
+    scanned_files = sum(
+        1 if p.is_file() else _count_py_files(p)
+        for p in target_paths
+    )
     report = ScanReport(
         scanned_files=scanned_files,
         findings=findings,
@@ -110,7 +121,7 @@ def _handle_scan(args) -> int:
     _print_summary_table(report)
 
     # Write report files
-    _write_report_files(report, out_dir, target_path)
+    _write_report_files(report, out_dir, target_paths)
 
     # Check fail-on-high
     if args.fail_on_high:
@@ -156,7 +167,7 @@ def _count_py_files(target_path: Path) -> int:
     """Count Python files in directory tree (excluding common exclusions)."""
     skip_dirs = {".venv", "venv", "__pycache__", ".git", "node_modules"}
     count = 0
-    for root, dirs, files in target_path.walk():
+    for root, dirs, files in os.walk(str(target_path)):
         dirs[:] = [d for d in dirs if d not in skip_dirs]
         count += sum(1 for f in files if f.endswith(".py"))
     return count
@@ -204,7 +215,7 @@ def _print_summary_table(report: ScanReport):
     print("=" * 80)
 
 
-def _write_report_files(report: ScanReport, out_dir: Path, target_path: Path):
+def _write_report_files(report: ScanReport, out_dir: Path, target_paths: list):
     """Write report files (JSON, markdown, patches)."""
     # Write JSON report
     json_path = out_dir / "report.json"
@@ -248,19 +259,22 @@ def _generate_pr_comment(report: ScanReport) -> str:
 
     # Findings table
     comment += "### Detected Issues\n\n"
-    comment += "| Rule | Severity | Line | Title | Monthly Waste | Fix |\n"
-    comment += "|------|----------|------|-------|---------------|-----|\n"
+    comment += "| File | Rule | Severity | Line | Title | Monthly Waste | Fix |\n"
+    comment += "|------|------|----------|------|-------|---------------|-----|\n"
 
     for f in report.findings:
         severity_icon = {"high": "HIGH", "medium": "MED", "low": "LOW"}.get(f.severity, "?")
-        comment += f"| {f.rule_id} | {severity_icon} | {f.line_number} | {f.title} | ${f.estimated_monthly_waste_usd:.2f} | {f.recommended_fix} |\n"
+        # Use relative path for file display
+        file_display = Path(f.file_path).name if f.file_path else "unknown"
+        comment += f"| {file_display} | {f.rule_id} | {severity_icon} | {f.line_number} | {f.title} | ${f.estimated_monthly_waste_usd:.2f} | {f.recommended_fix} |\n"
 
     comment += "\n"
 
     # Recommendations
     comment += "### Recommendations\n\n"
     for f in report.findings:
-        comment += f"- **{f.rule_id}** (Line {f.line_number}): {f.explanation}\n"
+        file_display = Path(f.file_path).name if f.file_path else "unknown"
+        comment += f"- **{f.rule_id}** ({file_display}, Line {f.line_number}): {f.explanation}\n"
         comment += f"  - Fix: {f.recommended_fix}\n"
 
     comment += "\n---\n"

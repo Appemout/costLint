@@ -15,12 +15,14 @@ jobs:
     
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       
       - name: Set up Python
         uses: actions/setup-python@v4
         with:
-          python-version: '3.11'
+          python-version: '3.12'
       
       - name: Install dependencies
         run: |
@@ -31,12 +33,26 @@ jobs:
         run: |
           python -m copilot download-runtime --in-process
       
-      - name: Run CostLint scan (dry-run mode)
+      - name: Find changed Python files
+        id: changed_files
         run: |
-          python -m src.cli scan . --no-ai --out ./costlint_out
+          # Get all added or modified .py files in this PR (excluding tests/ and samples/)
+          CHANGED_FILES=$(git diff --name-only --diff-filter=AM "origin/${{ github.base_ref }}...HEAD" -- '*.py' | grep -v -E '^(tests/|samples/)' | xargs)
+          echo "files=$CHANGED_FILES" >> $GITHUB_OUTPUT
+          if [ -z "$CHANGED_FILES" ]; then
+            echo "no_changes=true" >> $GITHUB_OUTPUT
+          else
+            echo "no_changes=false" >> $GITHUB_OUTPUT
+            echo "Found changed files: $CHANGED_FILES"
+          fi
+      
+      - name: Run CostLint scan on changed files
+        if: steps.changed_files.outputs.no_changes == 'false'
+        run: |
+          python -m src.cli scan ${{ steps.changed_files.outputs.files }} --no-ai --out ./costlint_out
       
       - name: Post results to PR
-        if: always()
+        if: steps.changed_files.outputs.no_changes == 'false' && always()
         uses: actions/github-script@v6
         with:
           script: |
@@ -54,6 +70,12 @@ jobs:
             }
       
       - name: Fail on high-severity findings (optional)
+        if: steps.changed_files.outputs.no_changes == 'false'
         run: |
-          python -m src.cli scan . --no-ai --fail-on-high
+          python -m src.cli scan ${{ steps.changed_files.outputs.files }} --no-ai --fail-on-high
         continue-on-error: true
+      
+      - name: Skip if no Python files changed
+        if: steps.changed_files.outputs.no_changes == 'true'
+        run: |
+          echo "✓ No Python files changed (excluding tests/ and samples/)"
