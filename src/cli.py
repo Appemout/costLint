@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -156,7 +157,7 @@ def _count_py_files(target_path: Path) -> int:
     """Count Python files in directory tree (excluding common exclusions)."""
     skip_dirs = {".venv", "venv", "__pycache__", ".git", "node_modules"}
     count = 0
-    for root, dirs, files in target_path.walk():
+    for root, dirs, files in os.walk(str(target_path)):
         dirs[:] = [d for d in dirs if d not in skip_dirs]
         count += sum(1 for f in files if f.endswith(".py"))
     return count
