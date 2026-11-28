@@ -1,0 +1,273 @@
+"""CLI interface for CostLint scanning and reporting."""
+
+import argparse
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+from .scanner import scan_path
+from .estimator import estimate_costs
+from .patcher import generate_patch
+from .models import ScanReport
+
+
+def main():
+    """Main CLI entry point."""
+    parser = argparse.ArgumentParser(
+        prog="costlint",
+        description="CostLint — Pre-merge AI token cost & loop safety linter",
+    )
+
+    subparsers = parser.add_subparsers(dest="command", help="Command to run")
+
+    # Scan subcommand
+    scan_parser = subparsers.add_parser(
+        "scan", help="Scan Python files for cost leaks"
+    )
+    scan_parser.add_argument(
+        "target_path",
+        help="Python file or directory to scan",
+    )
+    scan_parser.add_argument(
+        "--runs",
+        type=int,
+        default=25_000,
+        help="Estimated runs per month (default: 25000)",
+    )
+    scan_parser.add_argument(
+        "--no-ai",
+        action="store_true",
+        help="Scan only, no AI refactoring (0 credits, dry-run mode)",
+    )
+    scan_parser.add_argument(
+        "--model",
+        type=str,
+        help="Copilot model to use for patching (default: lightweight tier)",
+    )
+    scan_parser.add_argument(
+        "--out",
+        type=str,
+        default="./costlint_out",
+        help="Output directory for reports and patches (default: ./costlint_out)",
+    )
+    scan_parser.add_argument(
+        "--fail-on-high",
+        action="store_true",
+        help="Exit with code 1 if any high-severity findings exist",
+    )
+
+    args = parser.parse_args()
+
+    if not args.command:
+        parser.print_help()
+        sys.exit(0)
+
+    if args.command == "scan":
+        sys.exit(_handle_scan(args))
+
+
+def _handle_scan(args) -> int:
+    """Handle the scan command."""
+    target_path = Path(args.target_path)
+
+    if not target_path.exists():
+        print(f"Error: Path does not exist: {target_path}", file=sys.stderr)
+        return 1
+
+    # Create output directory
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    print(f"Scanning: {target_path}")
+    print(f"Estimated runs/month: {args.runs:,}")
+    print()
+
+    # Scan for findings
+    findings = scan_path(str(target_path))
+    print(f"Found {len(findings)} cost leak findings")
+
+    # Estimate costs
+    findings, cost_summary = estimate_costs(findings, runs_per_month=args.runs)
+
+    # Generate patches if requested
+    patches = []
+    if not args.no_ai and findings:
+        print("Generating AI refactored patches...")
+        patches = asyncio.run(_generate_patches_async(findings, args.model))
+        print(f"Generated {len(patches)} patches")
+
+    # Build report
+    scanned_files = 1 if target_path.is_file() else _count_py_files(target_path)
+    report = ScanReport(
+        scanned_files=scanned_files,
+        findings=findings,
+        cost_summary=cost_summary,
+        patches=patches,
+    )
+
+    # Print summary table
+    _print_summary_table(report)
+
+    # Write report files
+    _write_report_files(report, out_dir, target_path)
+
+    # Check fail-on-high
+    if args.fail_on_high:
+        high_findings = [f for f in findings if f.severity == "high"]
+        if high_findings:
+            print()
+            print(f"FAIL: {len(high_findings)} high-severity findings detected")
+            return 1
+
+    print()
+    print(f"Reports written to: {out_dir}")
+    return 0
+
+
+async def _generate_patches_async(findings, model: str | None):
+    """Generate patches for all findings asynchronously."""
+    patches = []
+    # In production, could batch or parallelize this
+    # For now, generate one patch per file with all findings
+    for f in findings:
+        try:
+            with open(f.file_path, "r", encoding="utf-8") as file:
+                source_code = file.read()
+
+            file_findings = [x for x in findings if x.file_path == f.file_path]
+            patch = await generate_patch(
+                f.file_path,
+                source_code,
+                file_findings,
+                model=model,
+                dry_run=False,  # Live mode
+            )
+            patches.append(patch)
+            break  # Only process first file for now
+        except Exception as e:
+            print(f"⚠ Error generating patch for {f.file_path}: {e}", file=sys.stderr)
+            continue
+
+    return patches
+
+
+def _count_py_files(target_path: Path) -> int:
+    """Count Python files in directory tree (excluding common exclusions)."""
+    skip_dirs = {".venv", "venv", "__pycache__", ".git", "node_modules"}
+    count = 0
+    for root, dirs, files in target_path.walk():
+        dirs[:] = [d for d in dirs if d not in skip_dirs]
+        count += sum(1 for f in files if f.endswith(".py"))
+    return count
+
+
+def _print_summary_table(report: ScanReport):
+    """Print a readable summary table to console."""
+    print("=" * 80)
+    print("COSTLINT SCAN RESULTS")
+    print("=" * 80)
+    print()
+    print(f"Scanned Files: {report.scanned_files}")
+    print(f"Findings: {len(report.findings)}")
+    print()
+
+    if not report.findings:
+        print("No cost leaks detected!")
+        print()
+        return
+
+    print("COST LEAK FINDINGS:")
+    print("-" * 80)
+    print(f"{'Rule':<8} {'Severity':<10} {'Line':<6} {'Title':<35} {'Waste':<10}")
+    print("-" * 80)
+
+    for f in report.findings:
+        severity_badge = {
+            "high": "[HIGH]",
+            "medium": "[MED]",
+            "low": "[LOW]",
+        }.get(f.severity, "[?]")
+        print(
+            f"{f.rule_id:<8} {severity_badge:<8} {f.line_number:<6} "
+            f"{f.title[:35]:<35} ${f.estimated_monthly_waste_usd:>8.2f}"
+        )
+
+    print()
+    print("=" * 80)
+    print("COST SUMMARY")
+    print("=" * 80)
+    print(f"Current Monthly Spend:    ${report.cost_summary.estimated_current_monthly_usd:>10.2f}")
+    print(f"Optimized Monthly Spend:  ${report.cost_summary.estimated_optimized_monthly_usd:>10.2f}")
+    print(f"Monthly Savings Potential:${report.cost_summary.estimated_monthly_savings_usd:>10.2f}")
+    print(f"Savings Percentage:        {report.cost_summary.savings_percentage:>9.1f}%")
+    print("=" * 80)
+
+
+def _write_report_files(report: ScanReport, out_dir: Path, target_path: Path):
+    """Write report files (JSON, markdown, patches)."""
+    # Write JSON report
+    json_path = out_dir / "report.json"
+    with open(json_path, "w") as f:
+        f.write(report.model_dump_json(indent=2))
+
+    # Write PR comment markdown
+    pr_comment_path = out_dir / "pr_comment.md"
+    with open(pr_comment_path, "w", encoding="utf-8") as f:
+        f.write(_generate_pr_comment(report))
+
+    # Write patches
+    for patch in report.patches:
+        patch_path = out_dir / (Path(patch.file_path).stem + ".patch")
+        with open(patch_path, "w") as f:
+            f.write(patch.unified_diff)
+
+        patched_path = out_dir / (Path(patch.file_path).stem + "_patched.py")
+        with open(patched_path, "w") as f:
+            f.write(patch.patched_code)
+
+
+def _generate_pr_comment(report: ScanReport) -> str:
+    """Generate a GitHub PR comment in markdown."""
+    comment = "## CostLint Analysis Results\n\n"
+
+    if not report.findings:
+        comment += "✓ No cost leaks detected!\n"
+        return comment
+
+    comment += f"**Findings:** {len(report.findings)} cost leak(s) detected\n\n"
+
+    # Cost summary
+    comment += "### Cost Impact Summary\n\n"
+    comment += "| Metric | Amount |\n"
+    comment += "|--------|--------|\n"
+    comment += f"| Current Monthly Spend | ${report.cost_summary.estimated_current_monthly_usd:.2f} |\n"
+    comment += f"| Optimized Spend | ${report.cost_summary.estimated_optimized_monthly_usd:.2f} |\n"
+    comment += f"| Monthly Savings | ${report.cost_summary.estimated_monthly_savings_usd:.2f} ({report.cost_summary.savings_percentage:.1f}%) |\n"
+    comment += "\n"
+
+    # Findings table
+    comment += "### Detected Issues\n\n"
+    comment += "| Rule | Severity | Line | Title | Monthly Waste | Fix |\n"
+    comment += "|------|----------|------|-------|---------------|-----|\n"
+
+    for f in report.findings:
+        severity_icon = {"high": "HIGH", "medium": "MED", "low": "LOW"}.get(f.severity, "?")
+        comment += f"| {f.rule_id} | {severity_icon} | {f.line_number} | {f.title} | ${f.estimated_monthly_waste_usd:.2f} | {f.recommended_fix} |\n"
+
+    comment += "\n"
+
+    # Recommendations
+    comment += "### Recommendations\n\n"
+    for f in report.findings:
+        comment += f"- **{f.rule_id}** (Line {f.line_number}): {f.explanation}\n"
+        comment += f"  - Fix: {f.recommended_fix}\n"
+
+    comment += "\n---\n"
+    comment += "*CostLint — Pre-merge AI token cost & loop safety linter*\n"
+
+    return comment
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,59 @@
+name: CostLint PR Scan
+
+on:
+  pull_request:
+    paths:
+      - '**.py'
+
+jobs:
+  costlint:
+    runs-on: ubuntu-latest
+    
+    permissions:
+      pull-requests: write
+      contents: read
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+      
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+      
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      
+      - name: Download Copilot SDK runtime
+        run: |
+          python -m copilot download-runtime --in-process
+      
+      - name: Run CostLint scan (dry-run mode)
+        run: |
+          python -m src.cli scan . --no-ai --out ./costlint_out
+      
+      - name: Post results to PR
+        if: always()
+        uses: actions/github-script@v6
+        with:
+          script: |
+            const fs = require('fs');
+            const prCommentPath = './costlint_out/pr_comment.md';
+            
+            if (fs.existsSync(prCommentPath)) {
+              const comment = fs.readFileSync(prCommentPath, 'utf8');
+              github.rest.issues.createComment({
+                issue_number: context.issue.number,
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                body: comment
+              });
+            }
+      
+      - name: Fail on high-severity findings (optional)
+        run: |
+          python -m src.cli scan . --no-ai --fail-on-high
+        continue-on-error: true
