@@ -1,6 +1,6 @@
 # CostLint — Known Issues Register
 
-Audit of `master` @ `2ff1af4` (2026-11-29). Baseline: 29/29 tests pass; `costlint scan samples/bad_support_agent.py --no-ai` reports 4 findings / $660 → $130.53.
+Audit of `main` @ `2ff1af4` (2026-11-29). Baseline: 29/29 tests pass; `costlint scan samples/bad_support_agent.py --no-ai` reports 4 findings / $660 → $130.53.
 
 Each issue has a stable ID used by [FIX_PLAN.md](FIX_PLAN.md).
 
