@@ -387,7 +387,7 @@ For detailed module specifications, 5 concrete AST detection rules with examples
 
 ## License
 
-MIT (See LICENSE file)
+MIT (See [LICENSE](LICENSE) file)
 
 ---
 
