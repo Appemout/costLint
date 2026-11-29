@@ -140,6 +140,142 @@ def complex_analysis(text: str):
             findings = scan_source(code, str(clean_agent_path))
             assert len(findings) == 0, f"Expected 0 findings, got {len(findings)}: {findings}"
 
+    def test_kwargs_unpacking_no_crash(self):
+        """Regression: **kwargs unpacking should not crash with AttributeError on keyword.arg.
+        
+        Real-world case: client.messages.create(**params) where keyword.arg is None.
+        """
+        code = """
+def helper_function():
+    '''Helper to call LLM.'''
+    params = {"model": "gpt-4o-mini", "messages": []}
+    response = client.messages.create(**params)
+    return response
+"""
+        # This should not raise an AttributeError
+        findings = scan_source(code)
+        # Should scan successfully without crashing
+        assert isinstance(findings, list)
+        # CL003 (missing max_tokens) should NOT raise false positive
+        # since **kwargs might contain max_tokens dynamically
+        cl003_findings = [f for f in findings if f.rule_id == "CL003"]
+        # With **kwargs unpacking, we assume max_tokens could be supplied
+        assert len(cl003_findings) == 0, "Should not flag false positive for **kwargs"
+
+    def test_syntaxerror_graceful_skip(self):
+        """Regression: SyntaxError in source code should be handled gracefully.
+        
+        Real-world case: scanning a Python file with syntax errors should skip it
+        cleanly, not crash the entire scan.
+        """
+        bad_code = """
+def broken_function(
+    this has no closing paren
+    pass
+"""
+        findings = scan_source(bad_code)
+        # Should return empty list (or findings for other valid code) without crashing
+        assert isinstance(findings, list)
+        # Syntax errors should not produce spurious findings
+        assert all(f.rule_id in ["CL001", "CL002", "CL003", "CL004", "CL005"] for f in findings)
+
+    def test_cl001_ignores_pure_math_loop(self):
+        """CL001 should NOT flag pure math/computation loops without LLM calls."""
+        code = """
+def binary_search(arr, target):
+    left, right = 0, len(arr) - 1
+    while True:
+        mid = (left + right) // 2
+        if arr[mid] == target:
+            return mid
+        elif arr[mid] < target:
+            left = mid + 1
+        else:
+            right = mid - 1
+        if left > right:
+            break
+    return -1
+"""
+        findings = scan_source(code)
+        cl001_findings = [f for f in findings if f.rule_id == "CL001"]
+        assert len(cl001_findings) == 0, "Should not flag pure math loops"
+
+    def test_cl001_ignores_helper_function_calls(self):
+        """CL001 should NOT flag loops calling utility functions like n_tokens_for_img.
+        
+        Real-world pattern from computer-use-best-practices/computer_use/image.py line 67:
+        Binary search using n_tokens_for_img (token counting helper) should not trigger CL001.
+        """
+        code = """
+def find_max_width(max_tokens):
+    '''Binary search for max image width that fits in token budget.'''
+    left, right = 0, 1024
+    while True:
+        mid_w = (left + right) // 2
+        mid_h = (mid_w * height) // width
+        px_per_token = 100.0
+        
+        # This is a pure helper function call, not an LLM API call
+        tokens_needed = n_tokens_for_img(mid_w, mid_h, px_per_token)
+        
+        if tokens_needed <= max_tokens:
+            left = mid_w + 1
+        else:
+            right = mid_w - 1
+        
+        if left > right:
+            break
+    
+    return left
+"""
+        findings = scan_source(code)
+        cl001_findings = [f for f in findings if f.rule_id == "CL001"]
+        assert len(cl001_findings) == 0, "Should not flag loops with utility function calls"
+
+    def test_cl002_ignores_non_system_prompts(self):
+        """CL002 should NOT flag non-system prompts like TRIAGE_PROMPT or PROMPT."""
+        code = """
+TRIAGE_PROMPT = f"Run triage for {org}"
+TASK_PROMPT = f"Task: {task_name}"
+INSTRUCTION_MSG = f"Process {item_id}"
+"""
+        findings = scan_source(code)
+        cl002_findings = [f for f in findings if f.rule_id == "CL002"]
+        assert len(cl002_findings) == 0, "Should not flag non-system prompts"
+
+    def test_cl002_ignores_all_caps_constants(self):
+        """CL002 should NOT flag ALL_CAPS constants in f-strings."""
+        code = """
+SYSTEM_PROMPT = f"Limit results to {MAX_SEARCHES} items and {DEFAULT_LIMIT} records"
+"""
+        findings = scan_source(code)
+        cl002_findings = [f for f in findings if f.rule_id == "CL002"]
+        assert len(cl002_findings) == 0, "Should ignore ALL_CAPS constants"
+
+    def test_cl002_flags_system_with_dynamic_content(self):
+        """CL002 SHOULD flag system prompts with genuinely dynamic content."""
+        code = """
+from datetime import datetime
+BROWSER_SYSTEM_PROMPT = f"Today is {datetime.today()} - act accordingly"
+"""
+        findings = scan_source(code)
+        cl002_findings = [f for f in findings if f.rule_id == "CL002"]
+        assert len(cl002_findings) > 0, "Should flag system prompts with dynamic datetime"
+
+    def test_cl002_flags_system_instruction_param(self):
+        """CL002 SHOULD flag system= keyword argument with dynamic content."""
+        code = """
+from datetime import datetime
+response = client.messages.create(
+    model="claude-3-sonnet",
+    system=f"Current time: {datetime.now()}",
+    messages=[]
+)
+"""
+        findings = scan_source(code)
+        cl002_findings = [f for f in findings if f.rule_id == "CL002"]
+        assert len(cl002_findings) > 0, "Should flag system= kwarg with dynamic datetime"
+
 
 class TestEstimator:
     """Test cost estimation engine."""

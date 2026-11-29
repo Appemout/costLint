@@ -87,6 +87,13 @@ def _handle_scan(args) -> int:
     print(f"Estimated runs/month: {args.runs:,}")
     print()
 
+    # Determine scan root for relative path calculation
+    # If scanning a single directory, use that; otherwise use current directory
+    if len(target_paths) == 1 and target_paths[0].is_dir():
+        scan_root = target_paths[0]
+    else:
+        scan_root = Path.cwd()
+
     # Scan all paths and aggregate findings
     all_findings = []
     for target_path in target_paths:
@@ -94,6 +101,15 @@ def _handle_scan(args) -> int:
         all_findings.extend(findings)
     
     print(f"Found {len(all_findings)} cost leak findings")
+
+    # Compute relative file paths for findings
+    for finding in all_findings:
+        try:
+            rel_path = Path(finding.file_path).relative_to(scan_root)
+            finding.file_path = str(rel_path)
+        except ValueError:
+            # Path not relative to scan_root, use as-is
+            pass
 
     # Estimate costs
     findings, cost_summary = estimate_costs(all_findings, runs_per_month=args.runs)
@@ -189,9 +205,17 @@ def _print_summary_table(report: ScanReport):
         return
 
     print("COST LEAK FINDINGS:")
-    print("-" * 80)
-    print(f"{'Rule':<8} {'Severity':<10} {'Line':<6} {'Title':<35} {'Waste':<10}")
-    print("-" * 80)
+    print("-" * 120)
+    # Determine max file column width based on relative paths
+    max_file_width = max(
+        (len(f.file_path) for f in report.findings),
+        default=10
+    )
+    max_file_width = min(max(max_file_width, 15), 40)  # Between 15 and 40 chars
+    
+    file_header = "File"
+    print(f"{'Rule':<8} {'Severity':<10} {'Line':<6} {file_header:<{max_file_width}} {'Title':<25} {'Waste':<10}")
+    print("-" * 120)
 
     for f in report.findings:
         severity_badge = {
@@ -199,15 +223,17 @@ def _print_summary_table(report: ScanReport):
             "medium": "[MED]",
             "low": "[LOW]",
         }.get(f.severity, "[?]")
+        # Use the relative file path directly
+        file_path = f.file_path
         print(
             f"{f.rule_id:<8} {severity_badge:<8} {f.line_number:<6} "
-            f"{f.title[:35]:<35} ${f.estimated_monthly_waste_usd:>8.2f}"
+            f"{file_path:<{max_file_width}} {f.title[:25]:<25} ${f.estimated_monthly_waste_usd:>8.2f}"
         )
 
     print()
-    print("=" * 80)
+    print("=" * 120)
     print("COST SUMMARY")
-    print("=" * 80)
+    print("=" * 120)
     print(f"Current Monthly Spend:    ${report.cost_summary.estimated_current_monthly_usd:>10.2f}")
     print(f"Optimized Monthly Spend:  ${report.cost_summary.estimated_optimized_monthly_usd:>10.2f}")
     print(f"Monthly Savings Potential:${report.cost_summary.estimated_monthly_savings_usd:>10.2f}")
