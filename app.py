@@ -3,6 +3,7 @@
 import ast
 import asyncio
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -14,6 +15,33 @@ from costlint.scanner import scan_source, scan_path
 from costlint.estimator import estimate_costs
 from costlint.patcher import generate_patch
 from costlint.models import Finding, CostSummary, PatchResult
+
+
+def _is_cloud_environment() -> bool:
+    """
+    Detect if running in a cloud/public environment (Streamlit Community Cloud, etc.).
+    
+    Returns True if any of these indicators are present:
+    - COSTLINT_CLOUD_MODE environment variable is set to "1", "true", or "yes"
+    - STREAMLIT_SHARING_MODE environment variable is set
+    - /mount/src path exists (Streamlit Community Cloud's repo mount point)
+    
+    When True, folder scanning is disabled for security.
+    """
+    # Check explicit cloud mode flag
+    cloud_mode = os.environ.get("COSTLINT_CLOUD_MODE", "").lower()
+    if cloud_mode in ("1", "true", "yes"):
+        return True
+    
+    # Check Streamlit sharing mode
+    if os.environ.get("STREAMLIT_SHARING_MODE"):
+        return True
+    
+    # Check Streamlit Community Cloud repo mount path
+    if os.path.exists("/mount/src"):
+        return True
+    
+    return False
 
 
 def init_session_state():
@@ -304,12 +332,15 @@ def main():
         "`costlint scan . --no-ai` locally on your machine (100% offline, no data sent)."
     )
     
-    # Main content tabs
-    tab1, tab2 = st.tabs(["📄 Paste Code", "📁 Scan Folder"])
+    # Detect cloud environment
+    is_cloud = _is_cloud_environment()
     
-    with tab1:
-        st.subheader("Paste Python Code")
+    # Main content: cloud environment shows only Paste Code, local shows both tabs
+    if is_cloud:
+        # Cloud environment: single Paste Code interface
+        st.markdown("**Paste Python Code**")
         st.markdown("*Pre-loaded with `bad_support_agent.py` demo — click **Scan** to see CostLint in action!*")
+        st.markdown("ℹ️ Folder scanning is disabled in the public web sandbox for security. To scan entire local repositories offline, run: `pip install costlint && costlint scan . --no-ai`")
         
         code_input = st.text_area(
             "Python Code",
@@ -329,116 +360,143 @@ def main():
             st.session_state.scan_results = None
             st.session_state.patch_result = None
             st.rerun()
+    else:
+        # Local environment: both tabs
+        tab1, tab2 = st.tabs(["📄 Paste Code", "📁 Scan Folder"])
         
-        if scan_button:
-            if not code_input.strip():
-                st.warning("Please paste Python code before scanning.")
-            else:
-                # Validate Python syntax before scanning
-                try:
-                    ast.parse(code_input)
-                except SyntaxError as e:
-                    st.error(f"**SyntaxError** on line {e.lineno}: {e.msg}. Fix syntax errors before scanning.")
-                else:
-                    with st.spinner("🔍 Scanning code for cost leaks..."):
-                        # Scan
-                        findings = scan_source(code_input, file_path="<input>")
+        with tab1:
+            st.subheader("Paste Python Code")
+            st.markdown("*Pre-loaded with `bad_support_agent.py` demo — click **Scan** to see CostLint in action!*")
+            
+            code_input = st.text_area(
+                "Python Code",
+                value=st.session_state.code_input,
+                height=400,
+                key="code_input_area"
+            )
+            
+            col1, col2 = st.columns(2)
+            with col1:
+                scan_button = st.button("🔍 Scan & Optimize", key="scan_code", use_container_width=True)
+            with col2:
+                clear_button = st.button("🗑️ Clear", key="clear_code", use_container_width=True)
+            
+            if clear_button:
+                st.session_state.code_input = ""
+                st.session_state.scan_results = None
+                st.session_state.patch_result = None
+                st.rerun()
+        
+        with tab2:
+            st.subheader("Scan Local Directory or File")
+            
+            target_path = st.text_input(
+                "Path to Python file or directory",
+                value="./samples",
+                help="Relative path (from project root) or absolute path"
+            )
+            
+            col1, col2 = st.columns(2)
+            with col1:
+                scan_folder_button = st.button("🔍 Scan Folder", key="scan_folder", use_container_width=True)
+            with col2:
+                clear_folder_button = st.button("🗑️ Clear", key="clear_folder", use_container_width=True)
+            
+            if clear_folder_button:
+                st.session_state.scan_results = None
+                st.session_state.patch_result = None
+                st.rerun()
+            
+            if scan_folder_button and target_path.strip():
+                with st.spinner(f"🔍 Scanning {target_path}..."):
+                    try:
+                        findings = scan_path(target_path)
                         
-                        # Estimate costs
-                        enriched_findings, cost_summary = estimate_costs(findings, runs_per_month)
-                        
-                        # Store in session state for persistence
-                        st.session_state.findings = enriched_findings
-                        st.session_state.cost_summary = cost_summary
-                        st.session_state.scan_results = (enriched_findings, cost_summary)
-                        
-                        # Generate patch in BOTH dry-run and live modes when findings exist
-                        if enriched_findings:
-                            with st.spinner(f"📝 Generating {'dry-run' if dry_run_mode else 'live Copilot SDK'} patch..."):
-                                try:
-                                    # Use thread-safe async helper for Windows + Streamlit compatibility
-                                    patch = run_async_in_thread(
-                                        generate_patch(
-                                            file_path="<input>",
-                                            source_code=code_input,
-                                            findings=enriched_findings,
-                                            model=copilot_model if copilot_model else None,
-                                            dry_run=dry_run_mode
-                                        )
-                                    )
-                                    st.session_state.patch_result = patch
-                                except Exception as e:
-                                    # Store error in session state so it persists on rerun
-                                    error_patch = PatchResult(
-                                        mode="error",
-                                        file_path="<input>",
-                                        original_code=code_input,
-                                        patched_code=code_input,
-                                        unified_diff="",
-                                        syntax_valid=False,
-                                        agent_notes=f"❌ Patch generation failed: {type(e).__name__}: {str(e)}",
-                                    )
-                                    st.session_state.patch_result = error_patch
-                                    st.error(f"Patch generation failed: {type(e).__name__}: {str(e)}")
+                        if findings:
+                            enriched_findings, cost_summary = estimate_costs(findings, runs_per_month)
+                            st.session_state.scan_results = (enriched_findings, cost_summary)
+                            
+                            st.markdown("---")
+                            render_metrics_cards(enriched_findings, cost_summary)
+                            
+                            st.markdown("---")
+                            render_findings_list(enriched_findings)
                         else:
-                            st.session_state.patch_result = None
-        
-        # Display results if available (always, even after reruns)
-        if st.session_state.scan_results:
-            findings, cost_summary = st.session_state.scan_results
-            
-            st.markdown("---")
-            render_metrics_cards(findings, cost_summary)
-            
-            st.markdown("---")
-            render_findings_list(findings)
-            
-            # Always render patch viewer if patch result exists
-            if st.session_state.patch_result:
-                st.markdown("---")
-                render_patch_viewer(st.session_state.patch_result)
-    
-    with tab2:
-        st.subheader("Scan Local Directory or File")
-        
-        target_path = st.text_input(
-            "Path to Python file or directory",
-            value="./samples",
-            help="Relative path (from project root) or absolute path"
-        )
-        
-        col1, col2 = st.columns(2)
-        with col1:
-            scan_folder_button = st.button("🔍 Scan Folder", key="scan_folder", use_container_width=True)
-        with col2:
-            clear_folder_button = st.button("🗑️ Clear", key="clear_folder", use_container_width=True)
-        
-        if clear_folder_button:
-            st.session_state.scan_results = None
-            st.session_state.patch_result = None
-            st.rerun()
-        
-        if scan_folder_button and target_path.strip():
-            with st.spinner(f"🔍 Scanning {target_path}..."):
-                try:
-                    findings = scan_path(target_path)
+                            st.success("✅ No cost leaks detected in this folder!")
                     
-                    if findings:
-                        enriched_findings, cost_summary = estimate_costs(findings, runs_per_month)
-                        st.session_state.scan_results = (enriched_findings, cost_summary)
-                        
-                        st.markdown("---")
-                        render_metrics_cards(enriched_findings, cost_summary)
-                        
-                        st.markdown("---")
-                        render_findings_list(enriched_findings)
+                    except FileNotFoundError:
+                        st.error(f"❌ Path not found: {target_path}")
+                    except Exception as e:
+                        st.error(f"❌ Error scanning path: {e}")
+    
+    # Handle Paste Code scan (works in both cloud and local modes)
+    if scan_button:
+        if not code_input.strip():
+            st.warning("Please paste Python code before scanning.")
+        else:
+            # Validate Python syntax before scanning
+            try:
+                ast.parse(code_input)
+            except SyntaxError as e:
+                st.error(f"**SyntaxError** on line {e.lineno}: {e.msg}. Fix syntax errors before scanning.")
+            else:
+                with st.spinner("🔍 Scanning code for cost leaks..."):
+                    # Scan
+                    findings = scan_source(code_input, file_path="<input>")
+                    
+                    # Estimate costs
+                    enriched_findings, cost_summary = estimate_costs(findings, runs_per_month)
+                    
+                    # Store in session state for persistence
+                    st.session_state.findings = enriched_findings
+                    st.session_state.cost_summary = cost_summary
+                    st.session_state.scan_results = (enriched_findings, cost_summary)
+                    
+                    # Generate patch in BOTH dry-run and live modes when findings exist
+                    if enriched_findings:
+                        with st.spinner(f"📝 Generating {'dry-run' if dry_run_mode else 'live Copilot SDK'} patch..."):
+                            try:
+                                # Use thread-safe async helper for Windows + Streamlit compatibility
+                                patch = run_async_in_thread(
+                                    generate_patch(
+                                        file_path="<input>",
+                                        source_code=code_input,
+                                        findings=enriched_findings,
+                                        model=copilot_model if copilot_model else None,
+                                        dry_run=dry_run_mode
+                                    )
+                                )
+                                st.session_state.patch_result = patch
+                            except Exception as e:
+                                # Store error in session state so it persists on rerun
+                                error_patch = PatchResult(
+                                    mode="error",
+                                    file_path="<input>",
+                                    original_code=code_input,
+                                    patched_code=code_input,
+                                    unified_diff="",
+                                    syntax_valid=False,
+                                    agent_notes=f"❌ Patch generation failed: {type(e).__name__}: {str(e)}",
+                                )
+                                st.session_state.patch_result = error_patch
+                                st.error(f"Patch generation failed: {type(e).__name__}: {str(e)}")
                     else:
-                        st.success("✅ No cost leaks detected in this folder!")
-                
-                except FileNotFoundError:
-                    st.error(f"❌ Path not found: {target_path}")
-                except Exception as e:
-                    st.error(f"❌ Error scanning path: {e}")
+                        st.session_state.patch_result = None
+    
+    # Display results if available (always, even after reruns)
+    if st.session_state.scan_results:
+        findings, cost_summary = st.session_state.scan_results
+        
+        st.markdown("---")
+        render_metrics_cards(findings, cost_summary)
+        
+        st.markdown("---")
+        render_findings_list(findings)
+        
+        # Always render patch viewer if patch result exists
+        if st.session_state.patch_result:
+            st.markdown("---")
+            render_patch_viewer(st.session_state.patch_result)
 
 
 if __name__ == "__main__":
