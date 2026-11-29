@@ -9,10 +9,10 @@ from datetime import datetime
 
 import streamlit as st
 
-from src.scanner import scan_source, scan_path
-from src.estimator import estimate_costs
-from src.patcher import generate_patch
-from src.models import Finding, CostSummary, PatchResult
+from costlint.scanner import scan_source, scan_path
+from costlint.estimator import estimate_costs
+from costlint.patcher import generate_patch
+from costlint.models import Finding, CostSummary, PatchResult
 
 
 def init_session_state():

@@ -5,3 +5,7 @@ __pycache__/
 *_out/
 costlint_out/
 .env
+
+*.egg-info/
+build/
+dist/

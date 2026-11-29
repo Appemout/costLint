@@ -1,0 +1,65 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "costlint"
+version = "0.1.0"
+description = "CostLint — Pre-merge AI token cost & loop safety linter for Python"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [
+    {name = "Copilot", email = "223556219+Copilot@users.noreply.github.com"}
+]
+keywords = ["ai", "cost", "optimization", "copilot", "linting", "safety"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Libraries",
+    "Topic :: Software Development :: Quality Assurance",
+]
+
+dependencies = [
+    "pydantic>=2.7.0",
+]
+
+[project.optional-dependencies]
+ai = ["microsoft-copilot-sdk>=2.0.0"]
+ui = ["streamlit>=1.38.0"]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
+]
+all = [
+    "microsoft-copilot-sdk>=2.0.0",
+    "streamlit>=1.38.0",
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[project.scripts]
+costlint = "costlint.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/madhav-fd/customer-delivery-copilot-app"
+Documentation = "https://github.com/madhav-fd/customer-delivery-copilot-app/blob/main/CostLint.md"
+Repository = "https://github.com/madhav-fd/customer-delivery-copilot-app.git"
+Issues = "https://github.com/madhav-fd/customer-delivery-copilot-app/issues"
+
+[tool.setuptools]
+packages = ["costlint"]
+package-dir = {"" = "src"}
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = "test_*.py"
+python_classes = "Test*"
+python_functions = "test_*"

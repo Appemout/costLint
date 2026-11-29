@@ -3,9 +3,9 @@
 import pytest
 from pathlib import Path
 
-from src.scanner import scan_source, scan_path
-from src.estimator import estimate_costs
-from src.models import Finding
+from costlint.scanner import scan_source, scan_path
+from costlint.estimator import estimate_costs
+from costlint.models import Finding
 
 
 class TestScanner:
