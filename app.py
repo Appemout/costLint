@@ -1,5 +1,6 @@
 """CostLint Streamlit Web UI - Interactive Cost Leak Scanner & Auto-Patcher."""
 
+import ast
 import asyncio
 import json
 import sys
@@ -284,7 +285,7 @@ def main():
             - 🤖 Auto-patch via Copilot SDK
             - ☑️ Offline testing (dry-run mode)
             
-            **Learn More:** [GitHub](https://github.com)
+            **Learn More:** [GitHub](https://github.com/Appemout/costLint)
             """
         )
     
@@ -295,6 +296,12 @@ def main():
         Scan Python code for preventable AI API cost leaks and runaway agent loops.
         **Dry-Run Mode (enabled by default) = 0 AI credits!**
         """
+    )
+    
+    # Privacy banner
+    st.info(
+        "🔒 **Privacy Notice:** This is a public demo sandbox. For proprietary company code, run "
+        "`costlint scan . --no-ai` locally on your machine (100% offline, no data sent)."
     )
     
     # Main content tabs
@@ -323,49 +330,58 @@ def main():
             st.session_state.patch_result = None
             st.rerun()
         
-        if scan_button and code_input.strip():
-            with st.spinner("🔍 Scanning code for cost leaks..."):
-                # Scan
-                findings = scan_source(code_input, file_path="<input>")
-                
-                # Estimate costs
-                enriched_findings, cost_summary = estimate_costs(findings, runs_per_month)
-                
-                # Store in session state for persistence
-                st.session_state.findings = enriched_findings
-                st.session_state.cost_summary = cost_summary
-                st.session_state.scan_results = (enriched_findings, cost_summary)
-                
-                # Generate patch in BOTH dry-run and live modes when findings exist
-                if enriched_findings:
-                    with st.spinner(f"📝 Generating {'dry-run' if dry_run_mode else 'live Copilot SDK'} patch..."):
-                        try:
-                            # Use thread-safe async helper for Windows + Streamlit compatibility
-                            patch = run_async_in_thread(
-                                generate_patch(
-                                    file_path="<input>",
-                                    source_code=code_input,
-                                    findings=enriched_findings,
-                                    model=copilot_model if copilot_model else None,
-                                    dry_run=dry_run_mode
-                                )
-                            )
-                            st.session_state.patch_result = patch
-                        except Exception as e:
-                            # Store error in session state so it persists on rerun
-                            error_patch = PatchResult(
-                                mode="error",
-                                file_path="<input>",
-                                original_code=code_input,
-                                patched_code=code_input,
-                                unified_diff="",
-                                syntax_valid=False,
-                                agent_notes=f"❌ Patch generation failed: {type(e).__name__}: {str(e)}",
-                            )
-                            st.session_state.patch_result = error_patch
-                            st.error(f"Patch generation failed: {type(e).__name__}: {str(e)}")
+        if scan_button:
+            if not code_input.strip():
+                st.warning("Please paste Python code before scanning.")
+            else:
+                # Validate Python syntax before scanning
+                try:
+                    ast.parse(code_input)
+                except SyntaxError as e:
+                    st.error(f"**SyntaxError** on line {e.lineno}: {e.msg}. Fix syntax errors before scanning.")
                 else:
-                    st.session_state.patch_result = None
+                    with st.spinner("🔍 Scanning code for cost leaks..."):
+                        # Scan
+                        findings = scan_source(code_input, file_path="<input>")
+                        
+                        # Estimate costs
+                        enriched_findings, cost_summary = estimate_costs(findings, runs_per_month)
+                        
+                        # Store in session state for persistence
+                        st.session_state.findings = enriched_findings
+                        st.session_state.cost_summary = cost_summary
+                        st.session_state.scan_results = (enriched_findings, cost_summary)
+                        
+                        # Generate patch in BOTH dry-run and live modes when findings exist
+                        if enriched_findings:
+                            with st.spinner(f"📝 Generating {'dry-run' if dry_run_mode else 'live Copilot SDK'} patch..."):
+                                try:
+                                    # Use thread-safe async helper for Windows + Streamlit compatibility
+                                    patch = run_async_in_thread(
+                                        generate_patch(
+                                            file_path="<input>",
+                                            source_code=code_input,
+                                            findings=enriched_findings,
+                                            model=copilot_model if copilot_model else None,
+                                            dry_run=dry_run_mode
+                                        )
+                                    )
+                                    st.session_state.patch_result = patch
+                                except Exception as e:
+                                    # Store error in session state so it persists on rerun
+                                    error_patch = PatchResult(
+                                        mode="error",
+                                        file_path="<input>",
+                                        original_code=code_input,
+                                        patched_code=code_input,
+                                        unified_diff="",
+                                        syntax_valid=False,
+                                        agent_notes=f"❌ Patch generation failed: {type(e).__name__}: {str(e)}",
+                                    )
+                                    st.session_state.patch_result = error_patch
+                                    st.error(f"Patch generation failed: {type(e).__name__}: {str(e)}")
+                        else:
+                            st.session_state.patch_result = None
         
         # Display results if available (always, even after reruns)
         if st.session_state.scan_results:

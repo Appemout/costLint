@@ -52,13 +52,16 @@ def _generate_dry_run_patch(file_path: str, source_code: str, findings: list) ->
     lines = source_code.splitlines(keepends=True)
     finding_lines = {f.line_number: f for f in findings}
 
-    # Insert TODO comments above each finding
+    # Insert TODO comments above each finding, preserving indentation
     patched_lines = []
     for i, line in enumerate(lines):
         line_num = i + 1
         if line_num in finding_lines:
             finding = finding_lines[line_num]
-            todo_comment = f"# TODO(CostLint {finding.rule_id}): {finding.recommended_fix}\n"
+            # Extract leading indentation from the target line
+            leading_spaces = len(line) - len(line.lstrip())
+            indent = line[:leading_spaces]
+            todo_comment = f"{indent}# TODO(CostLint {finding.rule_id}): {finding.recommended_fix}\n"
             patched_lines.append(todo_comment)
         patched_lines.append(line)
 
