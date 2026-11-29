@@ -22,14 +22,14 @@
 
 ## 5 Detection Rules
 
-CostLint detects **5 concrete anti-patterns** that waste Copilot credits:
+CostLint detects **5 concrete anti-patterns** that inflate LLM API bills and token usage:
 
 | Rule ID | Severity | Pattern Detected | Auto-Fix Strategy | Est. Waste |
 |---------|----------|------------------|-------------------|-----------|
 | **CL001** | 🔴 High | Unbounded agent/tool retry loops without `max_turns` guard | Add `max_turns=N` guard; replace `while True:` with bounded loop | 1–15% of spend |
 | **CL002** | 🔴 High | Broken prompt cache prefix (dynamic content in first 250 chars of system prompt) | Move `datetime.now()`, `uuid.uuid4()`, request IDs out of `SYSTEM_PROMPT` → `user` message | 10–85% re-billing per call |
 | **CL003** | 🟡 Medium | Missing output token limit (`max_tokens`, `max_completion_tokens`) | Add `max_tokens=N` guard with realistic token budget | 50–150% over budget per call |
-| **CL004** | 🟡 Medium | Over-provisioned flagship model in lightweight helper function | Downgrade to `claude-haiku-4.5` or `gpt-6-luna` for helpers | 85–97% over-spending |
+| **CL004** | 🟡 Medium | Over-provisioned flagship model in lightweight helper function | Downgrade to `claude-haiku-4.5` or `gpt-4o-mini` for helpers | 85–97% over-spending |
 | **CL005** | 🟢 Low | Stateful browser MCP server when lightweight HTTP fetching suffices | Replace stateful MCP → lightweight `httpx`/`urllib` for simple requests | 50–80% token overhead |
 
 ---
@@ -82,18 +82,34 @@ costlint scan samples/ --runs 50000 --no-ai --out ./report
 
 **Example Output:**
 ```
-CostLint Report
-===============
-Scanned Files: 1 (bad_support_agent.py)
+Scanning: samples/bad_support_agent.py
+Estimated runs/month: 25,000
+
+Found 4 cost leak findings
+================================================================================
+COSTLINT SCAN RESULTS
+================================================================================
+
+Scanned Files: 1
 Findings: 4
 
-Rule CL002 (High):  Current: $850/mo  →  Optimized: $127.50/mo  |  Savings: $722.50/mo (85%)
-Rule CL004 (Medium): Current: $1,200/mo  →  Optimized: $36/mo  |  Savings: $1,164/mo (97%)
-Rule CL003 (Medium): Current: $900/mo  →  Optimized: $750/mo  |  Savings: $150/mo (17%)
-Rule CL001 (High):   Current: $450/mo  →  Optimized: $450/mo  |  Savings: $0/mo (0%) [1% of runs]
+COST LEAK FINDINGS:
+--------------------------------------------------------------------------------
+Rule     Severity   Line   Title                               Waste     
+--------------------------------------------------------------------------------
+CL002    [HIGH]   18     Broken Prompt Cache Prefix          $  175.00
+CL004    [MED]    32     Over-Provisioned Flagship Model in  $  300.00
+CL003    [MED]    31     Missing Output Token Limit          $  162.50
+CL001    [HIGH]   55     Unbounded Agent / Tool Retry Loop   $   22.50
 
-Total Estimated Monthly Savings: $2,036.50/mo (63%)
-Optimized Monthly Spend: $2,963.50/mo (down from $5,000/mo)
+================================================================================
+COST SUMMARY
+================================================================================
+Current Monthly Spend:    $    660.00
+Optimized Monthly Spend:  $     49.28
+Monthly Savings Potential:$    610.72
+Savings Percentage:             92.5%
+================================================================================
 ```
 
 ### 3. Live Copilot SDK Auto-Patcher (AI-Powered Refactoring)
@@ -105,15 +121,19 @@ Automatically fix all 5 patterns with AI-verified refactoring:
 costlint scan samples/bad_support_agent.py --out ./report
 
 # Custom model selection
-costlint scan samples/bad_support_agent.py --model gpt-6-luna --out ./report
+costlint scan samples/bad_support_agent.py --model claude-haiku-5.5 --out ./report
 
 # Environment variable override (takes precedence)
-export COSTLINT_MODEL=claude-haiku-5.5
+# Windows (PowerShell)
+$env:COSTLINT_MODEL="claude-haiku-4.5"
+costlint scan samples/bad_support_agent.py --out ./report
+
+# macOS/Linux
+export COSTLINT_MODEL=claude-haiku-4.5
 costlint scan samples/bad_support_agent.py --out ./report
 
 # Auto-fallback: If requested model is unavailable, retries once with model="auto"
-costlint scan samples/bad_support_agent.py --model gpt-5-mini --out ./report
-# If gpt-5-mini fails with "not available", automatically retries with "auto"
+costlint scan samples/bad_support_agent.py --model auto --out ./report
 ```
 
 ### 4. Streamlit Web Dashboard (Interactive UI)
@@ -227,31 +247,44 @@ costlint scan --help
 ### Python API
 
 ```python
+import asyncio
 from costlint.scanner import scan_source, scan_path
 from costlint.estimator import estimate_costs
 from costlint.patcher import generate_patch
 
 # Scan Python code (string)
 findings = scan_source("while True:\n    client.send(...)")
-print(findings)  # [Finding(rule='CL001', severity='High', ...)]
+print(findings)  # [Finding(rule_id='CL001', severity='high', ...)]
 
 # Scan Python files (directory)
 findings = scan_path("src/")
 
 # Estimate monthly costs
-cost_summary = estimate_costs(findings, runs_per_month=25_000)
-print(cost_summary)  # CostSummary(total_current_spend=$X, total_optimized_spend=$Y, ...)
+findings, cost_summary = estimate_costs(findings, runs_per_month=25_000)
+print(cost_summary)
+# CostSummary(
+#   runs_per_month=25000,
+#   estimated_current_monthly_usd=660.0,
+#   estimated_optimized_monthly_usd=49.28,
+#   estimated_monthly_savings_usd=610.72,
+#   savings_percentage=92.5
+# )
 
-# Generate AI patch
-patch = generate_patch(
-    file_path="agent.py",
-    code="...",
-    findings=findings,
-    model="claude-haiku-4.5",
-    dry_run=False
-)
-print(patch.patched_code)
-print(patch.unified_diff)
+# Generate AI patch (async)
+async def patch_code():
+    patch = await generate_patch(
+        file_path="agent.py",
+        source_code="...",
+        findings=findings,
+        model="claude-haiku-4.5",
+        dry_run=False
+    )
+    print(patch.patched_code)
+    print(patch.unified_diff)
+    return patch
+
+# Run the async function
+result = asyncio.run(patch_code())
 ```
 
 ---
@@ -267,25 +300,25 @@ pytest -v
 **Expected Output:**
 ```
 test_scanner_estimator.py::TestScanner::test_cl001_unbounded_loop_detection PASSED
-test_scanner_estimator.py::TestScanner::test_cl002_broken_cache_prefix PASSED
+test_scanner_estimator.py::TestScanner::test_cl001_unbounded_loop_with_no_break PASSED
+test_scanner_estimator.py::TestScanner::test_cl002_broken_cache_prefix_fstring PASSED
+test_scanner_estimator.py::TestScanner::test_cl002_broken_cache_prefix_dict PASSED
 test_scanner_estimator.py::TestScanner::test_cl003_missing_max_tokens PASSED
-test_scanner_estimator.py::TestScanner::test_cl004_over_provisioned_model PASSED
-test_scanner_estimator.py::TestScanner::test_cl005_stateful_mcp_server PASSED
-test_scanner_estimator.py::TestScanner::test_clean_support_agent_no_findings PASSED
-...
-18 passed in 0.16s
-```
+test_scanner_estimator.py::TestScanner::test_cl003_with_max_tokens_valid PASSED
+test_scanner_estimator.py::TestScanner::test_cl004_flagship_in_lightweight_function PASSED
+test_scanner_estimator.py::TestScanner::test_cl004_flagship_in_complex_function_no_flag PASSED
+test_scanner_estimator.py::TestScanner::test_bad_agent_has_all_four_issues PASSED
+test_scanner_estimator.py::TestScanner::test_clean_agent_has_no_issues PASSED
+test_scanner_estimator.py::TestEstimator::test_estimate_costs_empty_findings PASSED
+test_scanner_estimator.py::TestEstimator::test_estimate_costs_scales_with_runs PASSED
+test_scanner_estimator.py::TestEstimator::test_cl001_has_savings PASSED
+test_scanner_estimator.py::TestEstimator::test_cl002_has_high_savings_potential PASSED
+test_scanner_estimator.py::TestEstimator::test_cl003_savings_linear PASSED
+test_scanner_estimator.py::TestEstimator::test_cl004_flagship_to_lightweight_savings PASSED
+test_scanner_estimator.py::TestEstimator::test_multiple_findings_aggregate PASSED
+test_scanner_estimator.py::TestEstimator::test_savings_percentage_calculation PASSED
 
-### Live Copilot SDK smoke test
-
-```bash
-pytest -v -k "test_patcher_live"
-```
-
-### Inspect Copilot SDK signatures
-
-```bash
-python -c "import copilot, inspect; print(inspect.signature(copilot.CopilotClient.create_session))"
+18 passed in 0.17s
 ```
 
 ### Compile check (app.py)
@@ -306,7 +339,7 @@ python -m py_compile app.py
 
 **Tips:**
 - Default to `--no-ai` for all scanning; use live patcher only when you need patches
-- Live patcher uses lightweight models (`claude-haiku-4.5`, `gpt-6-luna`) to minimize cost
+- Live patcher uses lightweight models (`claude-haiku-4.5`, `claude-haiku-5.5`, `auto`) to minimize cost
 - Set `COSTLINT_MODEL=auto` to use your Copilot account's default lightweight model
 
 ---
@@ -335,36 +368,13 @@ costlint scan . --no-ai
 copilot login
 
 # Option 3: Set COSTLINT_MODEL=auto for automatic fallback
+# Windows (PowerShell)
+$env:COSTLINT_MODEL="auto"
+costlint scan . --out ./report
+
+# macOS/Linux
 export COSTLINT_MODEL=auto
 costlint scan . --out ./report
-```
-
-### "AttributeError: 'PosixPath' has no attribute 'walk'"
-CostLint requires Python 3.10+ (not Python 3.9). Check your version:
-```bash
-python --version
-```
-
----
-
-## Example: Monthly Savings Breakdown
-
-**Repository Input:** 1 agent file with 4 cost leaks, 25,000 monthly LLM runs
-
-**Dry-Run Output:**
-```
-CostLint Report
-===============
-Scanned Files: 1
-Findings: 4
-
-Rule CL002 (High):  Current: $850/mo  →  Optimized: $127.50/mo  |  Savings: $722.50/mo (85%)
-Rule CL004 (Medium): Current: $1,200/mo  →  Optimized: $36/mo  |  Savings: $1,164/mo (97%)
-Rule CL003 (Medium): Current: $900/mo  →  Optimized: $750/mo  |  Savings: $150/mo (17%)
-Rule CL001 (High):   Current: $450/mo  →  Optimized: $450/mo  |  Savings: $0/mo (0%) [1% of runs]
-
-Total Estimated Monthly Savings: $2,036.50/mo (63%)
-Optimized Monthly Spend: $2,963.50/mo (down from $5,000/mo)
 ```
 
 ---
