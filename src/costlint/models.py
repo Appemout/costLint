@@ -34,7 +34,7 @@ class CostSummary(BaseModel):
 class PatchResult(BaseModel):
     """Result of AI-powered or dry-run code patching."""
 
-    mode: Literal["copilot_sdk", "dry_run"]
+    mode: Literal["copilot_sdk", "dry_run", "error"]
     file_path: str
     original_code: str
     patched_code: str
