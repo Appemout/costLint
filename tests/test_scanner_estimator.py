@@ -90,6 +90,46 @@ response = client.chat.completions.create(
         cl003_findings = [f for f in findings if f.rule_id == "CL003"]
         assert len(cl003_findings) == 0
 
+    def test_cl003_with_max_completion_tokens(self):
+        """CL003: No finding when max_completion_tokens is present (OpenAI SDK)."""
+        code = """
+response = client.chat.completions.create(
+    model="gpt-4",
+    messages=[{"role": "user", "content": "test"}],
+    max_completion_tokens=250
+)
+"""
+        findings = scan_source(code)
+        cl003_findings = [f for f in findings if f.rule_id == "CL003"]
+        assert len(cl003_findings) == 0
+
+    def test_cl003_with_config_parameter(self):
+        """CL003: No finding when config= parameter is passed (Google GenAI SDK)."""
+        code = """
+response = client.models.generate_content(
+    model="gemini-1.5-pro",
+    contents="test",
+    config=types.GenerateContentConfig(max_output_tokens=512)
+)
+"""
+        findings = scan_source(code)
+        cl003_findings = [f for f in findings if f.rule_id == "CL003"]
+        assert len(cl003_findings) == 0, "config= parameter should prevent CL003 flag"
+
+    def test_cl003_with_config_variable(self):
+        """CL003: No finding when config= is a variable (may contain limits)."""
+        code = """
+generation_config = types.GenerateContentConfig(max_output_tokens=512)
+response = client.models.generate_content(
+    model="gemini-1.5-pro",
+    contents="test",
+    config=generation_config
+)
+"""
+        findings = scan_source(code)
+        cl003_findings = [f for f in findings if f.rule_id == "CL003"]
+        assert len(cl003_findings) == 0, "config variable should prevent CL003 flag"
+
     def test_cl004_flagship_in_lightweight_function(self):
         """CL004: Detect expensive model in short, simple function."""
         code = """

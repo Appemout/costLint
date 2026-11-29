@@ -405,10 +405,14 @@ class _CostLeakScanner(ast.NodeVisitor):
         return ""
 
     def _has_max_tokens_kwarg(self, node: ast.Call) -> bool:
-        """Check for max_tokens, max_output_tokens, max_completion_tokens.
+        """Check for max_tokens, max_output_tokens, max_completion_tokens, or config= parameter.
         
-        Returns True if **kwargs unpacking is used (assume dynamic supply) or 
-        if max_tokens is explicitly present in kwargs.
+        Returns True if:
+        - **kwargs unpacking is used (assume dynamic supply)
+        - max_tokens/max_output_tokens/max_completion_tokens explicitly present
+        - config= parameter is passed (GenerateContentConfig, etc. that may contain limits)
+        
+        Supports Google GenAI and OpenAI SDKs.
         """
         # If any keyword uses **kwargs unpacking (keyword.arg is None), 
         # assume max_tokens could be supplied dynamically
@@ -416,11 +420,22 @@ class _CostLeakScanner(ast.NodeVisitor):
             return True
         
         for keyword in node.keywords:
-            if keyword.arg and any(
+            if not keyword.arg:
+                continue
+            
+            # Check for direct max_tokens parameters
+            if any(
                 x in keyword.arg.lower()
                 for x in ("max_token", "max_output", "max_completion")
             ):
                 return True
+            
+            # Check for config= parameter (e.g., GenerateContentConfig, RequestConfig)
+            # If config is a variable or object constructor, assume it could contain limits
+            if keyword.arg.lower() == "config":
+                # config=SomeConfig(...) or config=variable is assumed to have limits
+                return True
+        
         return False
 
     def _check_flagship_model_in_function(

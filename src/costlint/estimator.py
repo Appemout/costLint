@@ -96,13 +96,15 @@ def _estimate_rule_impact(rule_id: str, runs_per_month: int) -> tuple[float, flo
 
     elif rule_id == "CL003":
         # Missing max_tokens: uncapped output ~900 tokens vs. 250 with cap
-        # Standard output rate, affects all runs
+        # Realistic savings: ~50% (token limit reduces waste by half, baseline cost remains)
         uncapped_output = 900
         capped_output = 250
         excess_tokens = uncapped_output - capped_output
         standard_rate = PRICING_TIERS["standard"]
+        # Waste is from excess tokens without cap
         waste = (excess_tokens * standard_rate["output"]) / 1_000_000 * runs_per_month
-        savings = waste  # Full savings from capping
+        # Savings is realistic: ~50% reduction (we still pay base for capped output)
+        savings = waste * 0.50
         return waste, savings
 
     elif rule_id == "CL004":

@@ -106,9 +106,9 @@ CL001    [HIGH]   55     Unbounded Agent / Tool Retry Loop   $   22.50
 COST SUMMARY
 ================================================================================
 Current Monthly Spend:    $    660.00
-Optimized Monthly Spend:  $     49.28
-Monthly Savings Potential:$    610.72
-Savings Percentage:             92.5%
+Optimized Monthly Spend:  $    130.53
+Monthly Savings Potential:$    529.47
+Savings Percentage:             80.2%
 ================================================================================
 ```
 
@@ -265,9 +265,9 @@ print(cost_summary)
 # CostSummary(
 #   runs_per_month=25000,
 #   estimated_current_monthly_usd=660.0,
-#   estimated_optimized_monthly_usd=49.28,
-#   estimated_monthly_savings_usd=610.72,
-#   savings_percentage=92.5
+#   estimated_optimized_monthly_usd=130.53,
+#   estimated_monthly_savings_usd=529.47,
+#   savings_percentage=80.2
 # )
 
 # Generate AI patch (async)
