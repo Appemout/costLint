@@ -409,25 +409,20 @@ def main():
             
             if scan_folder_button and target_path.strip():
                 with st.spinner(f"🔍 Scanning {target_path}..."):
-                    try:
-                        findings = scan_path(target_path)
-                        
-                        if findings:
+                    # Results are rendered once by the shared block at the end of main() (APP-2).
+                    # Clear any earlier paste-scan patch so it isn't shown against these results.
+                    st.session_state.patch_result = None
+                    if not Path(target_path).exists():
+                        st.session_state.scan_results = None
+                        st.error(f"❌ Path not found: {target_path}")
+                    else:
+                        try:
+                            findings = scan_path(target_path)
                             enriched_findings, cost_summary = estimate_costs(findings, runs_per_month)
                             st.session_state.scan_results = (enriched_findings, cost_summary)
-                            
-                            st.markdown("---")
-                            render_metrics_cards(enriched_findings, cost_summary)
-                            
-                            st.markdown("---")
-                            render_findings_list(enriched_findings)
-                        else:
-                            st.success("✅ No cost leaks detected in this folder!")
-                    
-                    except FileNotFoundError:
-                        st.error(f"❌ Path not found: {target_path}")
-                    except Exception as e:
-                        st.error(f"❌ Error scanning path: {e}")
+                        except Exception as e:
+                            st.session_state.scan_results = None
+                            st.error(f"❌ Error scanning path: {e}")
     
     # Handle Paste Code scan (works in both cloud and local modes)
     if scan_button:
