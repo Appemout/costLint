@@ -1,9 +1,9 @@
 name: CostLint PR Scan
 
+# Runs on every PR (no paths filter) so the `costlint` check always reports and can be
+# marked as required in branch protection; PRs without Python changes pass immediately.
 on:
   pull_request:
-    paths:
-      - '**.py'
 
 permissions: {}
 

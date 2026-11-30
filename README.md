@@ -126,7 +126,7 @@ Folder scanning is turned off automatically on public deployments (Streamlit Com
 
 Two workflows ship in [.github/workflows/](.github/workflows/):
 
-- **[`costlint.yml`](.github/workflows/costlint.yml)**: on every PR that touches `.py` files, it:
+- **[`costlint.yml`](.github/workflows/costlint.yml)**: on every PR (PRs without Python changes pass immediately), it:
   - scans the added or modified files, leaving out `tests/` and `samples/`;
   - posts the report as a PR comment;
   - **fails the check if there are high-severity findings**.
