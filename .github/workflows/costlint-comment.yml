@@ -1,0 +1,70 @@
+name: CostLint PR Comment (forks)
+
+# Fork PRs run "CostLint PR Scan" with a read-only token, so it can't comment.
+# This workflow runs in the base repository's context after that scan finishes and
+# posts the uploaded report. It never checks out or runs the fork's code; the
+# artifact is treated as untrusted data.
+#
+# Note: workflow_run workflows only take effect once this file is on the default branch.
+
+on:
+  workflow_run:
+    workflows: ["CostLint PR Scan"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  comment:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name != github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read        # download the artifact from the triggering run
+      pull-requests: write
+
+    steps:
+      - name: Download report
+        id: download
+        continue-on-error: true  # no artifact when no Python files changed
+        uses: actions/download-artifact@v8
+        with:
+          name: costlint-report
+          path: costlint_out
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Post results to PR
+        if: steps.download.outcome == 'success'
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const fs = require('fs');
+            const commentPath = 'costlint_out/pr_comment.md';
+            const numberPath = 'costlint_out/pr_number';
+            if (!fs.existsSync(commentPath) || !fs.existsSync(numberPath)) {
+              core.info('No CostLint report to post.');
+              return;
+            }
+
+            const prNumber = Number(fs.readFileSync(numberPath, 'utf8').trim());
+            if (!Number.isInteger(prNumber) || prNumber <= 0) {
+              core.setFailed('Artifact contains an invalid PR number.');
+              return;
+            }
+
+            // The artifact came from fork-controlled code: only comment on the PR whose
+            // head commit is the one that was scanned.
+            const { owner, repo } = context.repo;
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+            if (pr.head.sha !== context.payload.workflow_run.head_sha) {
+              core.setFailed(`PR #${prNumber} head does not match the scanned commit.`);
+              return;
+            }
+
+            let body = fs.readFileSync(commentPath, 'utf8');
+            if (body.length > 60000) {
+              body = body.slice(0, 60000) + '\n\n_(CostLint report truncated)_\n';
+            }
+            await github.rest.issues.createComment({ owner, repo, issue_number: prNumber, body });

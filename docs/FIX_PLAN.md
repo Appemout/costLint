@@ -4,6 +4,20 @@ Fixes for every item in [KNOWN_ISSUES.md](KNOWN_ISSUES.md), grouped into phases.
 
 Order: make what users touch today work (Phase 1), make results trustworthy (Phases 2–3), then the AI path (Phase 4), then docs (Phase 5).
 
+> **Status (2026-11-30): all phases complete.** Phase 1 is in PR #2; Phases 2–5 are on `fix/phases-2-5`. See the Resolution column in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+>
+> Open decisions were resolved with the recommended options (all easy to revisit):
+> 1. **APP-1:** added `"error"` to `PatchResult.mode`.
+> 2. **EST-1:** relabelled to waste / recoverable / residual; old JSON keys kept as deprecated aliases.
+> 3. **PAT-5:** kept the Copilot SDK. `microsoft-copilot-sdk` 2.0.4 exists and its API was checked; it's pinned to `>=2.0.4,<3`. Not yet run live with credentials.
+> 4. **DOC-4:** archived (moved to `docs/archive/`), not deleted.
+> 5. **DOC-3:** canonical repo is `github.com/Appemout/costLint` (the git remote).
+>
+> Deviations from the plan below:
+> - **CL005:** shipped as the informational "identifier" rule (option a).
+> - **PAT-2:** files over 250 lines fall back to dry-run; region-based patching is not done.
+> - **CI:** also added a fork-safe comment workflow (CI-4) and Node 24 action upgrades (CI-6).
+
 ---
 
 ## Phase 1 — Unbreak CI, CLI and UI (P0) · branch `fix/p0-breakages`
@@ -60,7 +74,7 @@ Start by adding the reproductions from KNOWN_ISSUES as failing tests in `tests/t
 | PAT-2 | `_build_context(source, findings, max_lines=250)`: send the file if it's ≤250 lines; otherwise send ±N lines around each finding plus imports, and ask for a patch to those regions only. Start with the simple rule: **files over 250 lines fall back to dry-run with a note**. Region patching can come later. |
 | PAT-3 | After the repair retry fails, return `_generate_dry_run_patch(...)` with `agent_notes` explaining that the AI output was invalid. |
 | PAT-4 | `finding_lines: dict[int, list[Finding]]`; emit one TODO per finding. |
-| PAT-5 | Manual check (needs Copilot credentials): `pip install -e ".[ai]"`, run the signature check from CostLint.md §2.1, fix the calls (add `on_permission_request`), and record the verified SDK version as a pinned range in `pyproject.toml`. **If the package/API doesn't exist as described, decide whether to switch the live patcher to the Anthropic SDK instead. Owner decision.** |
+| PAT-5 | Manual check (needs Copilot credentials): `pip install -e ".[ai]"`, run the signature check from the original spec §2.1 (docs/archive/ORIGINAL_SPEC.md), fix the calls (add `on_permission_request`), and record the verified SDK version as a pinned range in `pyproject.toml`. **If the package/API doesn't exist as described, decide whether to switch the live patcher to the Anthropic SDK instead. Owner decision.** |
 
 **Exit:** prompt-builder and fallback unit tests pass using a fake client; one manual live run on `bad_support_agent.py` gives a valid patch.
 
