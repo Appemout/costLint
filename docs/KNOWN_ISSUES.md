@@ -7,7 +7,7 @@ Each issue has a stable ID used by [FIX_PLAN.md](FIX_PLAN.md).
 **Severity:** P0 = broken for users today · P1 = wrong results / misleading claims · P2 = quality, edge cases · P3 = housekeeping
 **Found:** ✅ confirmed by running code · 🔍 confirmed by reading code (not executed)
 
-**Status (2026-11-30):** all issues resolved on branches `fix/p0-breakages` (PR #2) and `fix/phases-2-5`; 113 offline tests. Issues CI-4..6, PAT-6..8 and APP-3 were found while fixing. The details below describe the problems as originally found.
+**Status (2026-11-30):** all issues resolved on branches `fix/p0-breakages` (PR #2) and `fix/phases-2-5`; 117 offline tests. Issues CI-4..6, PAT-6..9 and APP-3 were found while fixing. Live auto-fix verified with a real Copilot login on 2026-11-30. The details below describe the problems as originally found.
 
 ---
 
@@ -50,6 +50,7 @@ Each issue has a stable ID used by [FIX_PLAN.md](FIX_PLAN.md).
 | PAT-6 | P1 | Patcher | `session.disconnect()` is async but was never awaited → sessions leak | ✅ | ✔ Phase 4 |
 | PAT-7 | P1 | Patcher | Unified diffs malformed (`--- a.py+++ a.py (patched)@@ …` on one line) → `.patch` files don't apply | ✅ | ✔ Phase 4 |
 | PAT-8 | P2 | Patcher | Empty AI reply passed `ast.parse("")` and was accepted as a valid patch | 🔍 | ✔ Phase 4 |
+| PAT-9 | P1 | Patcher | AI replies lack a final newline and the diff had no `\ No newline at end of file` marker → `git apply` rejects live `.patch` files as corrupt | ✅ found in first live run | ✔ Phase 4 follow-up |
 | APP-3 | P2 | UI | `requirements.txt` didn't install CostLint itself (`src/` layout) → `import costlint` likely fails on Streamlit Cloud | 🔍 | ✔ Phase 5 — `.[ui,ai]` (not verified on Cloud) |
 | DOC-4 | P3 | Repo | Six AI-generated status files clutter the root; stray `src/__init__.py` | 🔍 | ✔ Phase 5 — moved to docs/archive/ |
 

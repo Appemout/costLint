@@ -182,6 +182,32 @@ def test_dry_run_keeps_all_findings_on_same_line():  # PAT-4
     assert "TODO(CostLint CL003)" in result.patched_code and "TODO(CostLint CL004)" in result.patched_code
 
 
+def _git_apply_check(tmp_path, original: str, diff: str, name: str = "a.py"):
+    (tmp_path / name).write_text(original, newline="")
+    (tmp_path / "p.patch").write_text(diff.replace(f"{name} (patched)", name), newline="")
+    return subprocess.run(["git", "apply", "--check", "p.patch"], cwd=tmp_path, capture_output=True, text=True)
+
+
+def test_live_reply_without_trailing_newline_keeps_it_and_applies(fake_copilot, tmp_path):  # PAT-9
+    fake_copilot["replies"][:] = [FIXED.strip()]  # real models return stripped text
+    result = run(patcher.generate_patch("a.py", BAD, findings_for(BAD)))
+    assert result.mode == "copilot_sdk" and result.patched_code.endswith("\n")
+    check = _git_apply_check(tmp_path, BAD, result.unified_diff)
+    assert check.returncode == 0, check.stderr
+
+
+@pytest.mark.parametrize("original, patched", [
+    ("a = 1\nb = 2", "a = 1\nb = 3"),        # neither ends with a newline
+    ("a = 1\nb = 2\n", "a = 1\nb = 3"),      # patched loses it
+    ("a = 1\nb = 2", "a = 1\nb = 3\n"),      # patched gains it
+])
+def test_diff_marks_missing_final_newline(tmp_path, original, patched):  # PAT-9
+    diff = patcher._unified_diff("a.py", original, patched)
+    assert "\\ No newline at end of file" in diff
+    check = _git_apply_check(tmp_path, original, diff)
+    assert check.returncode == 0, check.stderr
+
+
 def test_unified_diff_is_well_formed(tmp_path):  # PAT-7
     code = "def f():\n    return client.messages.create(model='o1')\n"
     result = run(patcher.generate_patch("a.py", code, [_finding("CL003", 2)], dry_run=True))

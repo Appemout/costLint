@@ -126,14 +126,18 @@ async def generate_patch(
 
 
 def _unified_diff(file_path: str, original: str, patched: str) -> str:
-    return "".join(
-        difflib.unified_diff(
-            original.splitlines(keepends=True),
-            patched.splitlines(keepends=True),
-            fromfile=file_path,
-            tofile=file_path + " (patched)",
-        )
-    )
+    """Unified diff that `git apply` / `patch` accept, including files without a final newline."""
+    out = []
+    for line in difflib.unified_diff(
+        original.splitlines(keepends=True),
+        patched.splitlines(keepends=True),
+        fromfile=file_path,
+        tofile=file_path + " (patched)",
+    ):
+        out.append(line)
+        if not line.endswith("\n"):
+            out.append("\n\\ No newline at end of file\n")
+    return "".join(out)
 
 
 def _is_valid_python(code: str) -> bool:
@@ -265,6 +269,9 @@ async def _run_copilot_patch(client, file_path: str, source_code: str, findings:
                 file_path, source_code, findings,
                 note=f"{model} returned invalid Python twice; added TODO comments instead.",
             )
+        # Model replies are stripped; keep the original file's trailing newline.
+        if source_code.endswith("\n") and not patched_code.endswith("\n"):
+            patched_code += "\n"
     finally:
         try:
             await session.disconnect()

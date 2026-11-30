@@ -168,7 +168,7 @@ print(patch.unified_diff)
 
 ```bash
 pip install -e ".[dev]"
-pytest -q                 # 113 tests, all offline (the Copilot SDK is faked)
+pytest -q                 # 117 tests, all offline (the Copilot SDK is faked)
 python -m py_compile app.py
 ```
 
