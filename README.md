@@ -17,13 +17,13 @@
 
 | Rule | Severity | Flags | Recommended fix |
 |------|----------|-------|-----------------|
-| **CL001** | 🔴 High | A loop that calls an LLM/agent and has no way out: `while True`/`while 1`, `while not done` where `done` is never updated, or `for` over `itertools.count()`/`cycle()`, with no `break`/`return`/`raise` and no `max_turns`-style guard | Bound the loop with a turn counter |
-| **CL002** | 🔴 High | Per-request values (`datetime.now()`, `uuid4()`, `session_id`, …) within the **first 250 characters** of a system prompt (a `*system*`/`*instruction*` variable, a `system=`/`instructions=`/`system_instruction=` argument, or a `{"role": "system"}` message), which changes the cacheable prefix on every call | Keep the prompt prefix static; move dynamic values to the end or into the user message |
-| **CL003** | 🟡 Medium | `*.completions.create` / `messages.create` / `responses.create` / `generate_content` calls without `max_tokens`, `max_output_tokens`, `max_completion_tokens`, a `config=` object or `**kwargs` | Add an output token limit |
+| **CL001** | 🔴 High | A loop that calls an LLM/agent and can run forever: `while True`/`while 1`, `while not done` where `done` is never updated, or `for` over `itertools.count()`/`cycle()`, with no `max_turns`-style guard and either no `break`/`return`/`raise` or an `except` that swallows errors and retries (`except: continue`). Loops that wait on `input()`, a websocket or a work queue are human/work-paced and skipped | Bound the loop with a turn/attempt counter |
+| **CL002** | 🔴 High | A system prompt **built inside a function** (so per call) with per-request values (`datetime.now()`, `uuid4()`, `session_id`, …) in its **first 250 characters**: a `*system*`/`*instructions*` variable, a `system=`/`instructions=`/`system_instruction=` argument, or a `{"role": "system"}` message. This changes the cacheable prefix on every call. Module-level prompts (built once at import) and date-only values (`%Y-%m-%d`, `date.today()`, changing once a day) are not flagged | Keep the prompt prefix static; move dynamic values to the end or into the user message |
+| **CL003** | 🟡 Medium | Completion calls without `max_tokens`, `max_output_tokens`, `max_completion_tokens`, a `config=`/`generation_config=` object or `**kwargs`: OpenAI (`chat.completions.create`/`.parse`, `responses.create`, legacy `ChatCompletion.create`), Anthropic (`messages.create`), Gemini (`generate_content`), instructor, and LiteLLM (`completion`/`acompletion`) | Add an output limit sized to the expected reply |
 | **CL004** | 🟡 Medium | A flagship model (`opus`, `fable`, `o1`, `o3`, `gpt-4.5`, `gpt-5-pro`) in a lightweight function: one whose name says classify/route/tag/extract/parse/…, or one that is short (≤15 lines) with a single LLM call and no loops | Use a lightweight model (e.g. `claude-haiku-4.5`, `gpt-4o-mini`) |
-| **CL005** | 🟢 Low | A browser-automation MCP server identifier in code (e.g. `@playwright/mcp`, `chrome-devtools-mcp`). This rule is informational: it can't tell whether the agent only reads pages | If pages are only read, use a plain HTTP fetch tool |
+| **CL005** | 🟢 Low | A browser-automation MCP server package or command (e.g. `@playwright/mcp`, `puppeteer-mcp-server`, `@modelcontextprotocol/server-puppeteer`, `chrome-devtools-mcp`), reported once per file. Informational: it can't tell whether the agent only reads pages | If pages are only read, use a plain HTTP fetch tool |
 
-All rules are heuristics. They are tuned to avoid noise, but they will sometimes miss leaks or flag intended code.
+All rules are heuristics. They are tuned to avoid noise, but they will sometimes miss leaks or flag intended code. See [real-world testing](docs/REAL_WORLD_TESTING.md) for results on 33 open-source agent repos (16,000+ files): about 60% precision on code it hadn't seen before, with every false alarm found fixed and covered by a regression test.
 
 ---
 
@@ -55,7 +55,7 @@ COST LEAK FINDINGS:
 ----------------------------------------------------------------------------------------------------
 Rule    Severity Line   File                         Title                          Waste/mo
 ----------------------------------------------------------------------------------------------------
-CL002   [HIGH]   18     samples/bad_support_agent.py Broken Prompt Cache Prefix   $   175.00
+CL002   [HIGH]   25     samples/bad_support_agent.py Broken Prompt Cache Prefix   $   175.00
 CL003   [MED]    31     samples/bad_support_agent.py Missing Output Token Limit   $   162.50
 CL004   [MED]    32     samples/bad_support_agent.py Over-Provisioned Flagship Mo $   300.00
 CL001   [HIGH]   55     samples/bad_support_agent.py Unbounded Agent / Tool Retry $    22.50
@@ -168,7 +168,7 @@ print(patch.unified_diff)
 
 ```bash
 pip install -e ".[dev]"
-pytest -q                 # 117 tests, all offline (the Copilot SDK is faked)
+pytest -q                 # 192 tests, all offline (the Copilot SDK is faked)
 python -m py_compile app.py
 ```
 
@@ -185,6 +185,7 @@ costLint/
 ├── tests/
 └── docs/
     ├── COST_MODEL.md   # formulas and assumptions
+    ├── REAL_WORLD_TESTING.md # results on 33 public agent repos
     ├── KNOWN_ISSUES.md # issue register and resolutions
     ├── FIX_PLAN.md
     └── archive/        # original spec and build logs (historical)

@@ -9,6 +9,8 @@ Each issue has a stable ID used by [FIX_PLAN.md](FIX_PLAN.md).
 
 **Status (2026-11-30):** all issues resolved on branches `fix/p0-breakages` (PR #2) and `fix/phases-2-5`; 117 offline tests. Issues CI-4..6, PAT-6..9 and APP-3 were found while fixing. Live auto-fix verified with a real Copilot login on 2026-11-30. The details below describe the problems as originally found.
 
+**Real-world testing (2026-11-30):** scanning 33 public agent repos found 14 more issues (RW-1..RW-14), fixed on branch `fix/real-world-accuracy`. See [REAL_WORLD_TESTING.md](REAL_WORLD_TESTING.md) for each issue, the method and the precision numbers.
+
 ---
 
 ## Summary
@@ -53,6 +55,7 @@ Each issue has a stable ID used by [FIX_PLAN.md](FIX_PLAN.md).
 | PAT-9 | P1 | Patcher | AI replies lack a final newline and the diff had no `\ No newline at end of file` marker → `git apply` rejects live `.patch` files as corrupt | ✅ found in first live run | ✔ Phase 4 follow-up |
 | APP-3 | P2 | UI | `requirements.txt` didn't install CostLint itself (`src/` layout) → `import costlint` likely fails on Streamlit Cloud | 🔍 | ✔ Phase 5 — `.[ui,ai]` (not verified on Cloud) |
 | DOC-4 | P3 | Repo | Six AI-generated status files clutter the root; stray `src/__init__.py` | 🔍 | ✔ Phase 5 — moved to docs/archive/ |
+| RW-1..14 | P1/P2 | Scanner, patcher, CLI | False alarms and missed leaks found on 33 real repos: CL005 noise, human-paced loops, missed retry loops and LiteLLM calls, substring endpoint matching, module-level/date-only CL002, fixed `max_tokens=250` auto-fix, Windows console crash | ✅ real repos | ✔ `fix/real-world-accuracy`, see [REAL_WORLD_TESTING.md](REAL_WORLD_TESTING.md) |
 
 ---
 

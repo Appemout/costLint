@@ -29,12 +29,15 @@ FIX_TEMPLATES = {
     ),
     "CL002": (
         "the system prompt contains per-request values (timestamps, IDs, random values) in its "
-        "first 250 characters. Make the system prompt fully static and move those values into "
-        "the user message."
+        "first 250 characters. Keep the information but move it out of the prefix: put it at the "
+        "END of the system prompt (after all static text), or into the user message if that is "
+        "built in this file. Never delete the values; the model may rely on them."
     ),
     "CL003": (
-        "the LLM call has no output limit. Add `max_tokens=250` (or this SDK's equivalent "
-        "output-limit parameter)."
+        "the LLM call has no output limit. Add `max_tokens` (or this SDK's equivalent "
+        "output-limit parameter) sized to the reply the code expects, so legitimate output is "
+        "never truncated: small (e.g. 50-300) for labels, yes/no or short JSON; large (e.g. "
+        "4096-16384) for documents, translations or code. If unsure, choose the larger value."
     ),
     "CL004": (
         "`{model}` is a flagship model used for a lightweight task. Replace it with the "

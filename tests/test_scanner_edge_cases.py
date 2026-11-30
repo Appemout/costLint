@@ -11,47 +11,57 @@ def rules(code: str, rule_id: str):
 
 # ---------------------------------------------------------------- CL002 (SCN-2, SCN-3, SCN-8)
 
+def in_func(code: str) -> str:
+    """Wrap a snippet in a function: CL002 only applies to prompts built per call."""
+    return "def handle(request):\n" + "".join("    " + line + "\n" for line in code.splitlines())
+
+
+def cl002(code: str):
+    return rules(in_func(code), "CL002")
+
+
 class TestCL002:
     def test_constant_concatenation_is_not_dynamic(self):  # SCN-2
         code = 'BASE = "a"\nEXTRA = "b"\nSYSTEM_PROMPT = BASE + EXTRA\n'
-        assert rules(code, "CL002") == []
+        assert cl002(code) == []
 
     def test_format_with_static_args_is_not_dynamic(self):  # SCN-2
         code = 'SYSTEM_PROMPT = "You are {}".format(COMPANY_NAME)\n'
-        assert rules(code, "CL002") == []
+        assert cl002(code) == []
 
     def test_join_of_constants_is_not_dynamic(self):  # SCN-2
         code = 'SYSTEM_PROMPT = "\\n".join([PART_A, PART_B])\n'
-        assert rules(code, "CL002") == []
+        assert cl002(code) == []
 
     def test_concatenation_with_dynamic_prefix_is_flagged(self):
         code = 'import uuid\nSYSTEM_PROMPT = "ID " + str(uuid.uuid4()) + " You are helpful."\n'
-        assert len(rules(code, "CL002")) == 1
+        assert len(cl002(code)) == 1
 
     def test_format_with_dynamic_arg_is_flagged(self):
         code = 'SYSTEM_PROMPT = "Time {} - you are helpful".format(datetime.now())\n'
-        assert len(rules(code, "CL002")) == 1
+        assert len(cl002(code)) == 1
 
     def test_dynamic_after_prefix_window_is_not_flagged(self):  # SCN-3
         code = 'SYSTEM_PROMPT = f"""' + "x" * 400 + '{datetime.now()}"""\n'
-        assert rules(code, "CL002") == []
+        assert cl002(code) == []
 
     def test_dynamic_inside_prefix_window_is_flagged(self):  # SCN-3
         code = 'SYSTEM_PROMPT = f"""' + "x" * 100 + '{datetime.now()}"""\n'
-        assert len(rules(code, "CL002")) == 1
+        assert len(cl002(code)) == 1
 
     def test_long_static_constant_pushes_dynamic_past_window(self):  # SCN-3
-        code = f'BASE = "{"y" * 300}"\nSYSTEM_PROMPT = BASE + f"Now: {{datetime.now()}}"\n'
-        assert rules(code, "CL002") == []
+        prompt = 'SYSTEM_PROMPT = BASE + f"Now: {datetime.now()}"'
+        assert rules(f'BASE = "{"y" * 300}"\n' + in_func(prompt), "CL002") == []
+        assert len(rules('BASE = "short"\n' + in_func(prompt), "CL002")) == 1
 
     def test_dict_with_content_before_role(self):  # SCN-8
         code = 'msg = {"content": f"{uuid.uuid4()} hi", "role": "system"}\n'
-        assert len(rules(code, "CL002")) == 1
+        assert len(cl002(code)) == 1
 
     def test_name_hint_requires_whole_tokens(self):
         # "known" contains "now" as a substring but isn't a time value
         code = 'SYSTEM_PROMPT = f"Known issues: {known_issues}"\n'
-        assert rules(code, "CL002") == []
+        assert cl002(code) == []
 
     def test_session_id_variable_is_flagged(self):
         code = 'def f(session_id):\n    system_prompt = f"Session {session_id}. You are helpful."\n'
@@ -59,7 +69,22 @@ class TestCL002:
 
     def test_instructions_kwarg_is_checked(self):
         code = 'client.responses.create(model="m", instructions=f"{datetime.now()} be nice", max_output_tokens=5)\n'
-        assert len(rules(code, "CL002")) == 1
+        assert len(cl002(code)) == 1
+
+    def test_module_level_prompt_is_built_once_so_not_flagged(self):  # real-world testing
+        code = 'SYSTEM_PROMPT = f"Time {datetime.now()} - id {uuid.uuid4()}. You are helpful."\n'
+        assert rules(code, "CL002") == [] and len(cl002(code)) == 1
+
+    @pytest.mark.parametrize("expr", [
+        'today.strftime("%Y-%m-%d")', 'datetime.now().strftime("%B %d, %Y")', "date.today()",
+        "datetime.now().date()", 'now.strftime("%A, %B %-d, %Y")',
+    ])
+    def test_date_only_values_are_not_per_request(self, expr):  # khoj, gpt-researcher
+        assert cl002(f'system_prompt = f"Today is {{{expr}}}. You are helpful."') == []
+
+    @pytest.mark.parametrize("expr", ['datetime.now().strftime("%Y-%m-%d %H:%M")', "datetime.now()", "datetime.today()"])
+    def test_time_of_day_values_are_flagged(self, expr):
+        assert len(cl002(f'system_prompt = f"Now is {{{expr}}}. You are helpful."')) == 1
 
 
 # ---------------------------------------------------------------- CL001 (SCN-4, SCN-5, SCN-6)

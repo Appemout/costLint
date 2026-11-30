@@ -14,24 +14,24 @@ from openai import OpenAI
 
 client = OpenAI()
 
-# CL002: Broken prompt cache prefix (dynamic content in first 250 chars)
-SYSTEM_PROMPT = f"""Current time: {datetime.now()} | Session ID: {uuid.uuid4()}
-
-You are an enterprise billing support assistant. Classify incoming customer tickets by urgency and category.
-Respond with structured JSON: {{"urgency": "high|medium|low", "category": "billing|technical|account"}}.
-"""
-
 
 def classify_ticket(ticket_text: str) -> dict:
     """
     CL004: Over-provisioned flagship model in lightweight helper.
     This function is short and performs simple classification, but uses claude-opus-5.5.
     """
+    # CL002: Broken prompt cache prefix. The system prompt is rebuilt on every call and
+    # starts with per-request values, so its cacheable prefix is different every time.
+    system_prompt = f"""Current time: {datetime.now()} | Session ID: {uuid.uuid4()}
+
+You are an enterprise billing support assistant. Classify incoming customer tickets by urgency and category.
+Respond with structured JSON: {{"urgency": "high|medium|low", "category": "billing|technical|account"}}.
+"""
     # CL003: Missing max_tokens parameter
     response = client.chat.completions.create(
         model="claude-opus-5.5",
         messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {
                 "role": "user",
                 "content": f"Classify this ticket: {ticket_text}",
