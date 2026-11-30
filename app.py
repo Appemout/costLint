@@ -357,7 +357,7 @@ def main():
         # Cloud environment: single Paste Code interface
         st.markdown("**Paste Python Code**")
         st.markdown("*Pre-loaded with `bad_support_agent.py` demo — click **Scan** to see CostLint in action!*")
-        st.markdown("ℹ️ Folder scanning is disabled in the public web sandbox for security. To scan entire local repositories offline, run: `pip install costlint && costlint scan . --no-ai`")
+        st.markdown("ℹ️ Folder scanning is disabled in the public web sandbox for security. To scan entire local repositories offline, run: `pip install \"git+https://github.com/Appemout/costLint\" && costlint scan . --no-ai`")
         
         code_input = st.text_area(
             "Python Code",

@@ -31,13 +31,20 @@ All rules are heuristics. They are tuned to avoid noise, but they will sometimes
 
 Requires Python 3.10+ (live auto-patching with the Copilot SDK needs 3.11+).
 
+CostLint is not on PyPI yet, so install it from GitHub. Don't use `pip install costlint`: that PyPI name isn't ours.
+
 ```bash
+pip install "git+https://github.com/Appemout/costLint"                     # scanner + CLI
+pip install "costlint[ui,ai] @ git+https://github.com/Appemout/costLint"   # + Streamlit UI and Copilot patcher
+```
+
+Or from a clone, for development:
+
+```bash
+git clone https://github.com/Appemout/costLint && cd costLint
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
-
-pip install -e .                   # scanner + CLI
-pip install -e ".[ui,ai]"          # + Streamlit UI and Copilot live patcher (optional)
-pip install -e ".[dev]"            # + pytest
+pip install -e ".[ui,ai,dev]"
 ```
 
 ### Scan (no AI, free)
@@ -87,7 +94,7 @@ These dollar figures estimate what the **detected leaks** cost at the assumed vo
 Files written to `--out`:
 - `report.json`: every finding plus the cost summary.
 - `pr_comment.md`: the Markdown used for PR comments.
-- In live mode, `<path>.patch` and `<path>_patched.py` for each patched file.
+- In live mode, `<name>.patch` and `<name>_patched.py` for each patched file. `<name>` is the file's path with `/` replaced by `__`, so `src/agent.py` becomes `src__agent.patch`.
 
 ---
 
@@ -118,7 +125,7 @@ streamlit run app.py
 
 You can paste code (the leaky sample is pre-loaded) or scan a local folder or file. The UI shows each finding and its cost, and lets you preview and download the patch and diff. **Dry-run mode** is on by default and spends no AI credits.
 
-Folder scanning is turned off automatically on public deployments (Streamlit Community Cloud, or `COSTLINT_CLOUD_MODE=1`). For private code, run the CLI locally instead.
+On public deployments (Streamlit Community Cloud, or `COSTLINT_CLOUD_MODE=1`), folder scanning and live AI patching are turned off, and pasted code is limited to 100,000 characters. Pasted code is processed in memory and not stored. For private code, run the CLI locally instead.
 
 ---
 
@@ -135,6 +142,41 @@ Two workflows ship in [.github/workflows/](.github/workflows/):
 - **[`costlint-comment.yml`](.github/workflows/costlint-comment.yml)**: posts the comment for PRs from forks, whose token is read-only. It runs in the base repo, never executes fork code, and only comments if the PR's head commit matches the commit that was scanned. It takes effect once it's on the default branch.
 
 [`tests.yml`](.github/workflows/tests.yml) runs the test suite on Python 3.10–3.13.
+
+### Use CostLint in your own repository
+
+The `costlint.yml` above installs CostLint from this repository's own checkout. In your repo, add `.github/workflows/costlint.yml`:
+
+```yaml
+name: CostLint
+on: pull_request
+permissions:
+  contents: read
+
+jobs:
+  costlint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: pip install "git+https://github.com/Appemout/costLint"  # pin a commit SHA for reproducible builds
+      - name: Scan changed Python files
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git diff -z --name-only --diff-filter=AM "origin/${BASE_REF}...HEAD" -- '*.py' > changed_files.txt
+          if [ -s changed_files.txt ]; then
+            costlint scan --files-from changed_files.txt --no-ai --fail-on-high
+          else
+            echo "No Python files changed"
+          fi
+```
+
+The check fails when there are high-severity findings. To post the report as a PR comment, copy the comment steps from this repo's [`costlint.yml`](.github/workflows/costlint.yml) and [`costlint-comment.yml`](.github/workflows/costlint-comment.yml).
 
 ---
 
@@ -178,7 +220,7 @@ costLint/
 │   ├── scanner.py      # AST rules CL001–CL005
 │   ├── estimator.py    # cost model + --pricing overrides
 │   ├── patcher.py      # dry-run and Copilot SDK patching
-│   ├── cli.py          # `costlint scan`
+│   ├── cli.py          # `costlint scan` (also `python -m costlint`)
 │   └── models.py       # Pydantic v2 schemas
 ├── app.py              # Streamlit UI
 ├── samples/            # leaky and clean example agents
