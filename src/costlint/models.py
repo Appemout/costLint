@@ -19,6 +19,8 @@ class Finding(BaseModel):
     recommended_fix: str
     estimated_monthly_waste_usd: float = Field(default=0.0, ge=0.0)
     estimated_monthly_savings_usd: float = Field(default=0.0, ge=0.0)
+    # Rule-specific facts the patcher can use, e.g. {"model": "claude-opus-5.5"} for CL004.
+    metadata: dict[str, str] = Field(default_factory=dict)
 
 
 class CostSummary(BaseModel):
