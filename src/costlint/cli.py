@@ -102,6 +102,12 @@ def _handle_scan(args) -> int:
     
     print(f"Found {len(all_findings)} cost leak findings")
 
+    # Group by the real on-disk path *before* file_path is rewritten for display,
+    # so the patcher can still open the source file (CLI-2).
+    findings_by_source: dict[str, list] = {}
+    for finding in all_findings:
+        findings_by_source.setdefault(finding.file_path, []).append(finding)
+
     # Compute relative file paths for findings
     for finding in all_findings:
         try:
@@ -118,7 +124,7 @@ def _handle_scan(args) -> int:
     patches = []
     if not args.no_ai and findings:
         print("Generating AI refactored patches...")
-        patches = asyncio.run(_generate_patches_async(findings, args.model))
+        patches = asyncio.run(_generate_patches_async(findings_by_source, args.model))
         print(f"Generated {len(patches)} patches")
 
     # Build report
@@ -152,31 +158,39 @@ def _handle_scan(args) -> int:
     return 0
 
 
-async def _generate_patches_async(findings, model: str | None):
-    """Generate patches for all findings asynchronously."""
+async def _generate_patches_async(findings_by_source: dict[str, list], model: str | None):
+    """Generate one patch per file (CLI-1).
+
+    Args:
+        findings_by_source: maps the real on-disk path to that file's findings. The
+            findings' own ``file_path`` is the display path used in reports.
+    """
     patches = []
-    # In production, could batch or parallelize this
-    # For now, generate one patch per file with all findings
-    for f in findings:
+    for source_path, file_findings in findings_by_source.items():
+        display_path = file_findings[0].file_path
         try:
-            with open(f.file_path, "r", encoding="utf-8") as file:
+            with open(source_path, "r", encoding="utf-8") as file:
                 source_code = file.read()
 
-            file_findings = [x for x in findings if x.file_path == f.file_path]
             patch = await generate_patch(
-                f.file_path,
+                display_path,
                 source_code,
                 file_findings,
                 model=model,
                 dry_run=False,  # Live mode
             )
             patches.append(patch)
-            break  # Only process first file for now
         except Exception as e:
-            print(f"⚠ Error generating patch for {f.file_path}: {e}", file=sys.stderr)
-            continue
+            print(f"⚠ Error generating patch for {display_path}: {e}", file=sys.stderr)
 
     return patches
+
+
+def _patch_output_stem(display_path: str) -> str:
+    """Turn a display path into a unique flat file stem: pkg/a/agent.py -> pkg__a__agent."""
+    path = Path(display_path)
+    parts = [p for p in path.with_suffix("").parts if p not in ("", ".", "..", path.anchor)]
+    return "__".join(parts) or "patch"
 
 
 def _count_py_files(target_path: Path) -> int:
@@ -245,7 +259,7 @@ def _write_report_files(report: ScanReport, out_dir: Path, target_paths: list):
     """Write report files (JSON, markdown, patches)."""
     # Write JSON report
     json_path = out_dir / "report.json"
-    with open(json_path, "w") as f:
+    with open(json_path, "w", encoding="utf-8") as f:
         f.write(report.model_dump_json(indent=2))
 
     # Write PR comment markdown
@@ -255,12 +269,13 @@ def _write_report_files(report: ScanReport, out_dir: Path, target_paths: list):
 
     # Write patches
     for patch in report.patches:
-        patch_path = out_dir / (Path(patch.file_path).stem + ".patch")
-        with open(patch_path, "w") as f:
+        stem = _patch_output_stem(patch.file_path)
+        patch_path = out_dir / (stem + ".patch")
+        with open(patch_path, "w", encoding="utf-8") as f:
             f.write(patch.unified_diff)
 
-        patched_path = out_dir / (Path(patch.file_path).stem + "_patched.py")
-        with open(patched_path, "w") as f:
+        patched_path = out_dir / (stem + "_patched.py")
+        with open(patched_path, "w", encoding="utf-8") as f:
             f.write(patch.patched_code)
 
 
