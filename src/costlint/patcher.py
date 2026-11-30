@@ -1,11 +1,82 @@
-"""Copilot SDK Auto-Patcher with dry-run and live refactoring modes."""
+"""Copilot SDK auto-patcher with dry-run and live refactoring modes.
+
+Live mode sends one file plus instructions generated from its findings to a Copilot
+session, validates the reply with ast.parse() (one repair retry), and falls back to
+dry-run TODO comments whenever the AI path can't produce valid code.
+"""
 
 import ast
 import difflib
 import os
-from pathlib import Path
 
-from .models import PatchResult
+from .models import Finding, PatchResult
+
+DEFAULT_MODEL = "claude-haiku-4.5"
+FALLBACK_MODEL = "auto"
+MAX_AI_LINES = 250  # files longer than this are not sent to the model
+SEND_TIMEOUT_SECONDS = 180.0
+
+SYSTEM_PROMPT = """You are a Python code optimization expert specializing in AI cost reduction.
+Refactor the provided Python file to fix ONLY the listed CostLint findings, preserving all other behaviour.
+Do NOT call any tools or read/write files; everything you need is in the message.
+Reply with the complete refactored Python file only: no explanations, no markdown fences.
+The output must pass ast.parse()."""
+
+FIX_TEMPLATES = {
+    "CL001": (
+        "the loop has no attempt limit. Bound it with a counter (e.g. `max_turns = 5`) and "
+        "stop when the limit is reached; keep its other behaviour unchanged."
+    ),
+    "CL002": (
+        "the system prompt contains per-request values (timestamps, IDs, random values) in its "
+        "first 250 characters. Make the system prompt fully static and move those values into "
+        "the user message."
+    ),
+    "CL003": (
+        "the LLM call has no output limit. Add `max_tokens=250` (or this SDK's equivalent "
+        "output-limit parameter)."
+    ),
+    "CL004": (
+        "`{model}` is a flagship model used for a lightweight task. Replace it with the "
+        "lightweight model `{replacement}`."
+    ),
+    "CL005": (
+        "a browser-automation MCP server is configured. Only if the code just reads pages "
+        "(no clicks, forms or JavaScript), replace it with a plain HTTP fetch; otherwise leave it."
+    ),
+}
+
+
+def suggest_lightweight_model(model: str) -> str:
+    lowered = model.lower()
+    if "claude" in lowered or "opus" in lowered or "fable" in lowered:
+        return "claude-haiku-4.5"
+    if "gemini" in lowered:
+        return "gemini-2.5-flash"
+    return "gpt-4o-mini"
+
+
+def build_fix_instructions(findings: list[Finding]) -> str:
+    """One numbered instruction per finding, generated from what was actually detected."""
+    lines = []
+    for i, f in enumerate(sorted(findings, key=lambda x: (x.line_number, x.rule_id)), start=1):
+        model = f.metadata.get("model", "the current model")
+        detail = FIX_TEMPLATES.get(f.rule_id, f.recommended_fix).format(
+            model=model, replacement=suggest_lightweight_model(model)
+        )
+        where = f"line {f.line_number}" + (f" (in `{f.function_name}`)" if f.function_name else "")
+        lines.append(f"{i}. {f.rule_id} at {where}: {detail}")
+    return "\n".join(lines)
+
+
+def build_prompt(source_code: str, findings: list[Finding]) -> str:
+    return (
+        "Fix these CostLint findings, and nothing else, in the Python file below:\n\n"
+        f"{build_fix_instructions(findings)}\n\n"
+        "Original file:\n```python\n"
+        f"{source_code}\n```\n\n"
+        "Reply ONLY with the complete refactored Python file (no markdown fences, no explanations)."
+    )
 
 
 async def generate_patch(
@@ -15,18 +86,17 @@ async def generate_patch(
     model: str | None = None,
     dry_run: bool = False,
 ) -> PatchResult:
-    """
-    Generate a patched version of Python code using dry-run or Copilot SDK mode.
+    """Generate a patched version of Python code using dry-run or Copilot SDK mode.
 
     Args:
-        file_path: Path to the original file
+        file_path: Path of the file (used in the diff header)
         source_code: Original Python source code
-        findings: List of Finding objects from scanner
-        model: LLM model to use (defaults to lightweight tier)
-        dry_run: If True, insert inline comments; if False, use Copilot SDK
+        findings: Finding objects for this file
+        model: Copilot model (default: $COSTLINT_MODEL or claude-haiku-4.5)
+        dry_run: If True, insert TODO comments instead of calling Copilot
 
     Returns:
-        PatchResult with patched code, diff, and validation status
+        PatchResult with patched code, diff and validation status
     """
     if not findings:
         return PatchResult(
@@ -41,307 +111,204 @@ async def generate_patch(
 
     if dry_run:
         return _generate_dry_run_patch(file_path, source_code, findings)
-    else:
-        return await _generate_copilot_patch(
-            file_path, source_code, findings, model
+
+    line_count = len(source_code.splitlines())
+    if line_count > MAX_AI_LINES:
+        return _generate_dry_run_patch(
+            file_path, source_code, findings,
+            note=(
+                f"File has {line_count} lines (limit {MAX_AI_LINES}), so it was not sent to "
+                "Copilot. Added TODO comments instead."
+            ),
         )
 
+    return await _generate_copilot_patch(file_path, source_code, findings, model)
 
-def _generate_dry_run_patch(file_path: str, source_code: str, findings: list) -> PatchResult:
-    """Generate a dry-run patch with inline TODO comments."""
-    lines = source_code.splitlines(keepends=True)
-    finding_lines = {f.line_number: f for f in findings}
 
-    # Insert TODO comments above each finding, preserving indentation
-    patched_lines = []
-    for i, line in enumerate(lines):
-        line_num = i + 1
-        if line_num in finding_lines:
-            finding = finding_lines[line_num]
-            # Extract leading indentation from the target line
-            leading_spaces = len(line) - len(line.lstrip())
-            indent = line[:leading_spaces]
-            todo_comment = f"{indent}# TODO(CostLint {finding.rule_id}): {finding.recommended_fix}\n"
-            patched_lines.append(todo_comment)
-        patched_lines.append(line)
-
-    patched_code = "".join(patched_lines)
-
-    # Validate syntax
-    syntax_valid = True
-    try:
-        ast.parse(patched_code)
-    except SyntaxError as e:
-        syntax_valid = False
-
-    # Generate unified diff
-    unified_diff = "".join(
+def _unified_diff(file_path: str, original: str, patched: str) -> str:
+    return "".join(
         difflib.unified_diff(
-            source_code.splitlines(keepends=True),
-            patched_code.splitlines(keepends=True),
+            original.splitlines(keepends=True),
+            patched.splitlines(keepends=True),
             fromfile=file_path,
             tofile=file_path + " (patched)",
-            lineterm="",
         )
     )
 
+
+def _is_valid_python(code: str) -> bool:
+    if not code.strip():
+        return False  # ast.parse("") succeeds, but an empty reply is not a valid patch
+    try:
+        ast.parse(code)
+    except SyntaxError:
+        return False
+    return True
+
+
+def _generate_dry_run_patch(
+    file_path: str, source_code: str, findings: list, note: str | None = None
+) -> PatchResult:
+    """Insert a TODO comment above each finding's line, preserving indentation."""
+    by_line: dict[int, list] = {}
+    for f in sorted(findings, key=lambda x: x.rule_id):
+        by_line.setdefault(f.line_number, []).append(f)
+
+    patched_lines = []
+    for line_num, line in enumerate(source_code.splitlines(keepends=True), start=1):
+        indent = line[: len(line) - len(line.lstrip())]
+        for f in by_line.get(line_num, []):
+            patched_lines.append(f"{indent}# TODO(CostLint {f.rule_id}): {f.recommended_fix}\n")
+        patched_lines.append(line)
+    patched_code = "".join(patched_lines)
+
+    summary = f"Dry-run mode: Added {len(findings)} inline TODO comments for manual review."
     return PatchResult(
         mode="dry_run",
         file_path=file_path,
         original_code=source_code,
         patched_code=patched_code,
-        unified_diff=unified_diff,
-        syntax_valid=syntax_valid,
-        agent_notes=f"Dry-run mode: Added {len(findings)} inline TODO comments for manual review.",
+        unified_diff=_unified_diff(file_path, source_code, patched_code),
+        syntax_valid=_is_valid_python(patched_code),
+        agent_notes=f"{note} {summary}" if note else summary,
     )
+
+
+def _deny_all_permissions(request, invocation):
+    """The patcher never needs tools; refuse every permission request."""
+    from copilot.rpc import PermissionDecisionReject
+
+    return PermissionDecisionReject(feedback="CostLint's patcher does not allow tool use. Reply with code only.")
+
+
+def _describe_error(e: Exception) -> str:
+    msg = str(e)
+    lowered = msg.lower()
+    if "not signed in" in lowered or "auth" in lowered:
+        return f"[Authentication Error] Copilot authentication required (run `copilot login`). {msg[:150]}"
+    if "not available" in lowered:
+        return f"[Model Not Available] {msg[:150]}"
+    if "maxtoolturns" in lowered:
+        return f"[Tool Turns Error] {msg[:150]}"
+    if "json-rpc" in lowered:
+        return f"[JSON-RPC Error] {msg[:200]}"
+    return f"[{type(e).__name__}] {msg[:200]}"
 
 
 async def _generate_copilot_patch(
-    file_path: str,
-    source_code: str,
-    findings: list,
-    model: str | None,
+    file_path: str, source_code: str, findings: list, model: str | None
 ) -> PatchResult:
-    """Generate a patch using Copilot SDK with AI refactoring."""
+    """Patch with Copilot; any failure falls back to a dry-run patch with an explanation."""
     try:
         import copilot
     except ImportError:
-        return PatchResult(
-            mode="copilot_sdk",
-            file_path=file_path,
-            original_code=source_code,
-            patched_code=source_code,
-            unified_diff="",
-            syntax_valid=True,
-            agent_notes="Error: copilot SDK not available. Run: pip install microsoft-copilot-sdk",
+        return _generate_dry_run_patch(
+            file_path, source_code, findings,
+            note="Copilot SDK not installed (pip install \"costlint[ai]\"); added TODO comments instead.",
         )
 
-    # Determine model (prefer lightweight to conserve credits)
-    if not model:
-        # Support COSTLINT_MODEL environment variable override
-        model = os.environ.get("COSTLINT_MODEL", "claude-haiku-4.5")
-
-    # Create Copilot client with async context manager
-    # Use mode='coding-agent' which requires auth but is simpler than mode='empty' with session_fs
+    model = model or os.environ.get("COSTLINT_MODEL") or DEFAULT_MODEL
     try:
         async with copilot.CopilotClient(mode="coding-agent") as client:
-            return await _run_copilot_patch(
-                client, file_path, source_code, findings, model
-            )
-    except TypeError as e:
-        return PatchResult(
-            mode="copilot_sdk",
-            file_path=file_path,
-            original_code=source_code,
-            patched_code=source_code,
-            unified_diff="",
-            syntax_valid=True,
-            agent_notes=f"[TypeError] CopilotClient initialization failed: {str(e)}",
+            return await _run_copilot_patch(client, file_path, source_code, findings, model)
+    except Exception as e:
+        return _generate_dry_run_patch(
+            file_path, source_code, findings,
+            note=f"{_describe_error(e)} Live patch failed; added TODO comments instead.",
+        )
+
+
+async def _run_copilot_patch(client, file_path: str, source_code: str, findings: list, model: str) -> PatchResult:
+    """Run one refactoring session, retrying once with model="auto" if the model is unavailable."""
+    requested_model = model
+    try:
+        session = await client.create_session(
+            model=model,
+            system_message={"mode": "append", "content": SYSTEM_PROMPT},
+            permissions={"on_request": _deny_all_permissions},
         )
     except Exception as e:
-        error_msg = str(e)
-        if "not signed in" in error_msg.lower():
-            notes = f"[Authentication Error] Session requires Copilot authentication. {error_msg[:150]}"
-        elif "json-rpc error" in error_msg.lower():
-            notes = f"[JSON-RPC Error] {error_msg[:200]}"
-        elif "maxToolTurns" in error_msg:
-            notes = f"[Tool Turns Error] Reached maximum tool turns. {error_msg[:150]}"
-        else:
-            notes = f"[{type(e).__name__}] Copilot SDK initialization error: {error_msg[:200]}"
-        
-        return PatchResult(
-            mode="copilot_sdk",
-            file_path=file_path,
-            original_code=source_code,
-            patched_code=source_code,
-            unified_diff="",
-            syntax_valid=True,
-            agent_notes=notes,
+        if "not available" not in str(e).lower() or model == FALLBACK_MODEL:
+            raise
+        model = FALLBACK_MODEL
+        session = await client.create_session(
+            model=model,
+            system_message={"mode": "append", "content": SYSTEM_PROMPT},
+            permissions={"on_request": _deny_all_permissions},
         )
 
+    try:
+        response = await session.send_and_wait(
+            build_prompt(source_code, findings), max_tool_turns=2, timeout=SEND_TIMEOUT_SECONDS
+        )
+        patched_code = _extract_refactored_code(response)
+        repaired = False
 
-async def _run_copilot_patch(
-    client,
-    file_path: str,
-    source_code: str,
-    findings: list,
-    model: str,
-) -> PatchResult:
-    """Execute Copilot refactoring within an active client context."""
-    # Build findings summary for the AI
-    findings_summary = "\n".join(
-        [
-            f"- {f.rule_id} ({f.severity}): Line {f.line_number} - {f.title}\n  {f.explanation}\n  Fix: {f.recommended_fix}"
-            for f in findings
-        ]
-    )
-
-    # Create session and send refactoring request with automatic fallback for unavailable models
-    original_model = model
-    fallback_attempted = False
-    
-    while True:
-        try:
-            session = await client.create_session(
-                model=model,
-                system_message={
-                    "mode": "append",
-                    "content": """You are a Python code optimization expert specializing in AI cost reduction.
-Your task: Refactor the provided Python code to fix the following CostLint findings.
-Return ONLY valid, complete Python code that fixes all issues while preserving original business logic.
-Do NOT call any tools or read/write files on disk. All code is provided inline below.
-Reply ONLY with the complete refactored Python file.
-Do not add explanations, comments, or markdown formatting.
-Ensure the output is valid Python that passes ast.parse().""",
-                },
-            )
-
-            prompt = f"""Fix ALL of these CostLint findings in the following Python code:
-
-{findings_summary}
-
-SPECIFIC FIXES REQUIRED:
-1. CL001: Replace `while True:` with a bounded loop using a counter. Add `max_turns = 5` with a break condition.
-2. CL002: CRITICAL - For CL002, remove the `f` prefix and ALL dynamic expressions (datetime.now(), uuid.uuid4(), request/session IDs, timestamps, etc.) from `SYSTEM_PROMPT` completely. The SYSTEM_PROMPT must become a 100% static string with ZERO dynamic content. Move any dynamic content into the `user` message content inside `messages=[...]` instead. Example: If SYSTEM_PROMPT was `f"Time: {{datetime.now()}} ..."`, remove the f-string and all variables, then add a new line in the user message like `"content": f"Dynamic context: {{datetime.now()}}...\\n\\nActual message..."`.
-3. CL003: Add `max_tokens=250` parameter to the LLM API call.
-4. CL004: Replace the expensive model (claude-opus-5.5) with a lightweight model like `claude-haiku-5.5`.
-
-Original Code:
-```python
-{source_code}
-```
-
-Do NOT use tools or access the filesystem. Reply ONLY with the complete refactored Python file (no markdown fences, no explanations)."""
-
-            # Send and wait for response (allow more tool turns in case model needs them)
-            response = await session.send_and_wait(prompt, max_tool_turns=5)
-
-            if not response:
-                raise Exception("No response from Copilot SDK")
-
-            # Extract refactored code from response
-            patched_code = _extract_refactored_code(response)
-
-            # Validate syntax
-            syntax_valid = True
-            try:
-                ast.parse(patched_code)
-            except SyntaxError as e:
-                syntax_valid = False
-                # Try once more with error message
+        if not _is_valid_python(patched_code):
+            error = "empty reply"
+            if patched_code.strip():
                 try:
-                    error_prompt = f"The refactored code had syntax error: {str(e)}. Please fix it and return only the corrected Python code (no markdown):\n\n{patched_code}"
-                    retry_response = await session.send_and_wait(error_prompt, max_tool_turns=3)
-                    patched_code = _extract_refactored_code(retry_response)
                     ast.parse(patched_code)
-                    syntax_valid = True
-                except Exception:
-                    syntax_valid = False
-
-            # Generate unified diff
-            unified_diff = "".join(
-                difflib.unified_diff(
-                    source_code.splitlines(keepends=True),
-                    patched_code.splitlines(keepends=True),
-                    fromfile=file_path,
-                    tofile=file_path + " (patched)",
-                    lineterm="",
-                )
+                except SyntaxError as e:
+                    error = f"line {e.lineno}: {e.msg}"
+            retry = await session.send_and_wait(
+                f"Your reply was not valid Python ({error}). Return only the corrected, complete "
+                f"Python file (no markdown):\n\n{patched_code}",
+                max_tool_turns=2,
+                timeout=SEND_TIMEOUT_SECONDS,
             )
+            patched_code = _extract_refactored_code(retry)
+            repaired = True
 
-            # Clean up session (async with handles cleanup, but disconnect if needed)
-            try:
-                session.disconnect()
-            except Exception:
-                pass
-
-            agent_notes = f"Refactored using {model}. Fixed {len(findings)} findings."
-            if fallback_attempted and model == "auto":
-                agent_notes += f" [Fallback: original model '{original_model}' was unavailable]"
-
-            return PatchResult(
-                mode="copilot_sdk",
-                file_path=file_path,
-                original_code=source_code,
-                patched_code=patched_code,
-                unified_diff=unified_diff,
-                syntax_valid=syntax_valid,
-                agent_notes=agent_notes,
+        if not _is_valid_python(patched_code):
+            return _generate_dry_run_patch(
+                file_path, source_code, findings,
+                note=f"{model} returned invalid Python twice; added TODO comments instead.",
             )
+    finally:
+        try:
+            await session.disconnect()
+        except Exception:
+            pass
 
-        except Exception as e:
-            error_msg = str(e)
-            # Check if model is not available and attempt fallback
-            if not fallback_attempted and "not available" in error_msg.lower():
-                fallback_attempted = True
-                model = "auto"
-                continue  # Retry with fallback model
-            
-            # If fallback also failed or other error, return error result
-            if "not signed in" in error_msg.lower():
-                notes = f"[Authentication Error] Session requires Copilot authentication. {error_msg[:150]}"
-            elif "maxToolTurns" in error_msg:
-                notes = f"[Tool Turns Error] Reached maximum tool turns. {error_msg[:150]}"
-            elif "json-rpc error" in error_msg.lower():
-                notes = f"[JSON-RPC Error] {error_msg[:200]}"
-            elif isinstance(e, TypeError):
-                notes = f"[TypeError] Session or send_and_wait failed: {error_msg[:200]}"
-            elif "not available" in error_msg.lower():
-                notes = f"[Model Not Available] Model '{original_model}' and fallback 'auto' both unavailable. {error_msg[:150]}"
-            else:
-                notes = f"[{type(e).__name__}] Copilot SDK patching error: {error_msg[:200]}"
-            
-            return PatchResult(
-                mode="copilot_sdk",
-                file_path=file_path,
-                original_code=source_code,
-                patched_code=source_code,
-                unified_diff="",
-                syntax_valid=True,
-                agent_notes=notes,
-            )
+    notes = f"Refactored using {model}. Addressed {len(findings)} finding(s)."
+    if repaired:
+        notes += " (Syntax repaired on retry.)"
+    if model != requested_model:
+        notes += f" [Fallback: requested model '{requested_model}' was unavailable]"
+    return PatchResult(
+        mode="copilot_sdk",
+        file_path=file_path,
+        original_code=source_code,
+        patched_code=patched_code,
+        unified_diff=_unified_diff(file_path, source_code, patched_code),
+        syntax_valid=True,
+        agent_notes=notes,
+    )
 
 
 def _extract_refactored_code(response) -> str:
-    """Extract Python code from Copilot SDK response."""
-    # Handle different response object structures
-    content = None
-    
-    # Try response.data.content (newer SDK format)
+    """Extract Python code from a Copilot SDK response event."""
+    if response is None:
+        return ""
     if hasattr(response, "data") and hasattr(response.data, "content"):
         content = response.data.content
-    # Try response.content
     elif hasattr(response, "content"):
         content = response.content
-    # Try response.text
     elif hasattr(response, "text"):
         content = response.text
-    # Fallback to string conversion
     else:
         content = str(response)
-
     if not content:
         return ""
 
     content = str(content).strip()
-
-    # Remove markdown code fences if present
-    if "```python" in content:
-        try:
-            start = content.index("```python") + len("```python")
-            if "```" in content[start:]:
-                end = content.index("```", start)
-                return content[start:end].strip()
-        except (ValueError, IndexError):
-            pass
-
-    if "```" in content:
-        try:
-            start = content.index("```") + len("```")
-            if "```" in content[start:]:
-                end = content.index("```", start)
-                return content[start:end].strip()
-        except (ValueError, IndexError):
-            pass
-
-    return content.strip()
+    for fence in ("```python", "```py", "```"):
+        start = content.find(fence)
+        if start == -1:
+            continue
+        start += len(fence)
+        end = content.find("```", start)
+        if end != -1:
+            return content[start:end].strip("\r\n")
+    return content
