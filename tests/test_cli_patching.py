@@ -94,3 +94,15 @@ def test_no_ai_skips_patching(tmp_path, fake_patcher):
 
     assert cli._handle_scan(args) == 0
     assert fake_patcher == []
+
+
+def test_package_version_matches_pyproject():
+    """Releases tag vX.Y.Z from pyproject; __version__ must agree (see docs/RELEASING.md)."""
+    import re
+    from pathlib import Path
+
+    import costlint
+
+    pyproject = (Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8")
+    version = re.search(r'^version = "([^"]+)"', pyproject, re.M).group(1)
+    assert costlint.__version__ == version

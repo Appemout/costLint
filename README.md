@@ -1,13 +1,13 @@
 # CostLint — Pre-Merge AI Cost & Loop Safety Linter
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://github.com/Appemout/costLint/blob/main/LICENSE)
 [![Tests](https://github.com/Appemout/costLint/actions/workflows/tests.yml/badge.svg)](https://github.com/Appemout/costLint/actions/workflows/tests.yml)
 
 **CostLint** finds code patterns that inflate LLM API bills, such as runaway agent loops, broken prompt caches, uncapped output and oversized models, in Python code **before it's merged**.
 
 - **Static and free.** The scanner uses Python's `ast` module. No code leaves your machine and no AI credits are spent (`--no-ai`).
-- **Ranked by cost.** Each finding gets an illustrative monthly cost estimate, and every assumption can be overridden ([cost model](docs/COST_MODEL.md)).
+- **Ranked by cost.** Each finding gets an illustrative monthly cost estimate, and every assumption can be overridden ([cost model](https://github.com/Appemout/costLint/blob/main/docs/COST_MODEL.md)).
 - **CI-ready.** A GitHub Actions workflow scans only the files a PR changes, posts a comment, and fails the check on high-severity findings.
 - **Optional auto-fix.** A Copilot SDK patcher proposes a refactor, validates it with `ast.parse()`, and falls back to TODO comments when it can't.
 
@@ -23,7 +23,7 @@
 | **CL004** | 🟡 Medium | A flagship model (`opus`, `fable`, `o1`, `o3`, `gpt-4.5`, `gpt-5-pro`) in a lightweight function: one whose name says classify/route/tag/extract/parse/…, or one that is short (≤15 lines) with a single LLM call and no loops | Use a lightweight model (e.g. `claude-haiku-4.5`, `gpt-4o-mini`) |
 | **CL005** | 🟢 Low | A browser-automation MCP server package or command (e.g. `@playwright/mcp`, `puppeteer-mcp-server`, `@modelcontextprotocol/server-puppeteer`, `chrome-devtools-mcp`), reported once per file. Informational: it can't tell whether the agent only reads pages | If pages are only read, use a plain HTTP fetch tool |
 
-All rules are heuristics. They are tuned to avoid noise, but they will sometimes miss leaks or flag intended code. See [real-world testing](docs/REAL_WORLD_TESTING.md) for results on 33 open-source agent repos (16,000+ files): about 60% precision on code it hadn't seen before, with every false alarm found fixed and covered by a regression test.
+All rules are heuristics. They are tuned to avoid noise, but they will sometimes miss leaks or flag intended code. See [real-world testing](https://github.com/Appemout/costLint/blob/main/docs/REAL_WORLD_TESTING.md) for results on 33 open-source agent repos (16,000+ files): about 60% precision on code it hadn't seen before, with every false alarm found fixed and covered by a regression test.
 
 ---
 
@@ -31,11 +31,9 @@ All rules are heuristics. They are tuned to avoid noise, but they will sometimes
 
 Requires Python 3.10+ (live auto-patching with the Copilot SDK needs 3.11+).
 
-CostLint is not on PyPI yet, so install it from GitHub. Don't use `pip install costlint`: that PyPI name isn't ours.
-
 ```bash
-pip install "git+https://github.com/Appemout/costLint"                     # scanner + CLI
-pip install "costlint[ui,ai] @ git+https://github.com/Appemout/costLint"   # + Streamlit UI and Copilot patcher
+pip install costlint             # scanner + CLI
+pip install "costlint[ui,ai]"    # + Streamlit UI and Copilot patcher
 ```
 
 Or from a clone, for development:
@@ -76,7 +74,7 @@ Remaining after fixes:     $     40.50
 Illustrative estimate based on generic token prices; see docs/COST_MODEL.md.
 ```
 
-These dollar figures estimate what the **detected leaks** cost at the assumed volume. They are not your total API spend. See [docs/COST_MODEL.md](docs/COST_MODEL.md) for each formula and how to plug in your own prices.
+These dollar figures estimate what the **detected leaks** cost at the assumed volume. They are not your total API spend. See [docs/COST_MODEL.md](https://github.com/Appemout/costLint/blob/main/docs/COST_MODEL.md) for each formula and how to plug in your own prices.
 
 ### `costlint scan` options
 
@@ -85,7 +83,7 @@ These dollar figures estimate what the **detected leaks** cost at the assumed vo
 | `PATH ...` | | Files and/or directories. Directories skip `tests/`, `test_*.py`, virtualenvs, `build/`, etc. |
 | `--files-from FILE` | | Read paths from a file (NUL- or newline-separated, `-` for stdin) |
 | `--runs N` | `25000` | LLM runs per month used for cost estimates |
-| `--pricing JSON` | | Override cost-model assumptions ([format](docs/COST_MODEL.md#overriding-assumptions)) |
+| `--pricing JSON` | | Override cost-model assumptions ([format](https://github.com/Appemout/costLint/blob/main/docs/COST_MODEL.md#overriding-assumptions)) |
 | `--no-ai` | off | Scan and report only; don't call Copilot |
 | `--model NAME` | `$COSTLINT_MODEL` or `claude-haiku-4.5` | Model for live patching |
 | `--out DIR` | `./costlint_out` | Where reports and patches are written |
@@ -131,17 +129,17 @@ On public deployments (Streamlit Community Cloud, or `COSTLINT_CLOUD_MODE=1`), f
 
 ## GitHub Actions
 
-Two workflows ship in [.github/workflows/](.github/workflows/):
+Two workflows ship in [.github/workflows/](https://github.com/Appemout/costLint/tree/main/.github/workflows):
 
-- **[`costlint.yml`](.github/workflows/costlint.yml)**: on every PR (PRs without Python changes pass immediately), it:
+- **[`costlint.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/costlint.yml)**: on every PR (PRs without Python changes pass immediately), it:
   - scans the added or modified files, leaving out `tests/` and `samples/`;
   - posts the report as a PR comment;
   - **fails the check if there are high-severity findings**.
 
   To actually block merging, mark the `costlint` check as **required** in your branch protection rules.
-- **[`costlint-comment.yml`](.github/workflows/costlint-comment.yml)**: posts the comment for PRs from forks, whose token is read-only. It runs in the base repo, never executes fork code, and only comments if the PR's head commit matches the commit that was scanned. It takes effect once it's on the default branch.
+- **[`costlint-comment.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/costlint-comment.yml)**: posts the comment for PRs from forks, whose token is read-only. It runs in the base repo, never executes fork code, and only comments if the PR's head commit matches the commit that was scanned. It takes effect once it's on the default branch.
 
-[`tests.yml`](.github/workflows/tests.yml) runs the test suite on Python 3.10–3.13.
+[`tests.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/tests.yml) runs the test suite on Python 3.10–3.13.
 
 ### Use CostLint in your own repository
 
@@ -163,7 +161,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - run: pip install "git+https://github.com/Appemout/costLint"  # pin a commit SHA for reproducible builds
+      - run: pip install "costlint==0.3.0"  # pin the version for reproducible builds
       - name: Scan changed Python files
         env:
           BASE_REF: ${{ github.base_ref }}
@@ -176,7 +174,7 @@ jobs:
           fi
 ```
 
-The check fails when there are high-severity findings. To post the report as a PR comment, copy the comment steps from this repo's [`costlint.yml`](.github/workflows/costlint.yml) and [`costlint-comment.yml`](.github/workflows/costlint-comment.yml).
+The check fails when there are high-severity findings. To post the report as a PR comment, copy the comment steps from this repo's [`costlint.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/costlint.yml) and [`costlint-comment.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/costlint-comment.yml).
 
 ---
 
@@ -210,7 +208,7 @@ print(patch.unified_diff)
 
 ```bash
 pip install -e ".[dev]"
-pytest -q                 # 192 tests, all offline (the Copilot SDK is faked)
+pytest -q                 # 193 tests, all offline (the Copilot SDK is faked)
 python -m py_compile app.py
 ```
 
@@ -228,6 +226,7 @@ costLint/
 └── docs/
     ├── COST_MODEL.md   # formulas and assumptions
     ├── REAL_WORLD_TESTING.md # results on 33 public agent repos
+    ├── RELEASING.md    # how to publish to PyPI
     ├── KNOWN_ISSUES.md # issue register and resolutions
     ├── FIX_PLAN.md
     └── archive/        # original spec and build logs (historical)
@@ -237,6 +236,6 @@ costLint/
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](https://github.com/Appemout/costLint/blob/main/LICENSE).
 
 Issues and discussion: [github.com/Appemout/costLint/issues](https://github.com/Appemout/costLint/issues)
