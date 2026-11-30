@@ -33,14 +33,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-ai = ["microsoft-copilot-sdk>=2.0.4,<3"]
+# The Copilot SDK supports Python 3.11+; on 3.10 live patching falls back to TODO comments.
+ai = ["microsoft-copilot-sdk>=2.0.4,<3; python_version >= '3.11'"]
 ui = ["streamlit>=1.38.0"]
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.24.0",
 ]
 all = [
-    "microsoft-copilot-sdk>=2.0.4,<3",
+    "microsoft-copilot-sdk>=2.0.4,<3; python_version >= '3.11'",
     "streamlit>=1.38.0",
     "pytest>=8.0.0",
     "pytest-asyncio>=0.24.0",

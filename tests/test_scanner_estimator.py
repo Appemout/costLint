@@ -43,7 +43,8 @@ while True:
 from datetime import datetime
 import uuid
 
-SYSTEM_PROMPT = f"Time: {datetime.now()} ID: {uuid.uuid4()}\\nYou are helpful."
+def build():
+    SYSTEM_PROMPT = f"Time: {datetime.now()} ID: {uuid.uuid4()}\\nYou are helpful."
 """
         findings = scan_source(code)
         cl002_findings = [f for f in findings if f.rule_id == "CL002"]
@@ -55,10 +56,11 @@ SYSTEM_PROMPT = f"Time: {datetime.now()} ID: {uuid.uuid4()}\\nYou are helpful."
         code = """
 from datetime import datetime
 
-message = {
-    "role": "system",
-    "content": f"Current time: {datetime.now()}\\nYou are helpful."
-}
+def build():
+    message = {
+        "role": "system",
+        "content": f"Current time: {datetime.now()}\\nYou are helpful."
+    }
 """
         findings = scan_source(code)
         cl002_findings = [f for f in findings if f.rule_id == "CL002"]
@@ -166,10 +168,7 @@ def complex_analysis(text: str):
             with open(bad_agent_path) as f:
                 code = f.read()
             findings = scan_source(code, str(bad_agent_path))
-            # Should detect: CL002, CL004, CL003, CL001 (at least 3-4)
-            assert len(findings) >= 3, f"Expected >=3 findings, got {len(findings)}"
-            rule_ids = {f.rule_id for f in findings}
-            assert "CL002" in rule_ids or "CL003" in rule_ids
+            assert sorted(f.rule_id for f in findings) == ["CL001", "CL002", "CL003", "CL004"]
 
     def test_clean_agent_has_no_issues(self):
         """Integration: clean_support_agent.py should have 0 findings."""
@@ -296,7 +295,8 @@ SYSTEM_PROMPT = f"Limit results to {MAX_SEARCHES} items and {DEFAULT_LIMIT} reco
         """CL002 SHOULD flag system prompts with genuinely dynamic content."""
         code = """
 from datetime import datetime
-BROWSER_SYSTEM_PROMPT = f"Today is {datetime.today()} - act accordingly"
+def build():
+    BROWSER_SYSTEM_PROMPT = f"Today is {datetime.today()} - act accordingly"
 """
         findings = scan_source(code)
         cl002_findings = [f for f in findings if f.rule_id == "CL002"]
@@ -306,11 +306,12 @@ BROWSER_SYSTEM_PROMPT = f"Today is {datetime.today()} - act accordingly"
         """CL002 SHOULD flag system= keyword argument with dynamic content."""
         code = """
 from datetime import datetime
-response = client.messages.create(
-    model="claude-3-sonnet",
-    system=f"Current time: {datetime.now()}",
-    messages=[]
-)
+def ask():
+    response = client.messages.create(
+        model="claude-3-sonnet",
+        system=f"Current time: {datetime.now()}",
+        messages=[]
+    )
 """
         findings = scan_source(code)
         cl002_findings = [f for f in findings if f.rule_id == "CL002"]

@@ -166,7 +166,9 @@ def test_large_file_not_sent(fake_copilot):  # PAT-2
 def test_missing_sdk_falls_back(monkeypatch):
     monkeypatch.setitem(sys.modules, "copilot", None)  # makes `import copilot` raise ImportError
     result = run(patcher.generate_patch("agent.py", BAD, findings_for(BAD)))
-    assert result.mode == "dry_run" and "not installed" in result.agent_notes
+    assert result.mode == "dry_run"
+    expected = "needs Python 3.11+" if sys.version_info < (3, 11) else "not installed"
+    assert expected in result.agent_notes
 
 
 # ---------------------------------------------------------------- dry run

@@ -24,7 +24,7 @@ def _positive_int(value: str) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="costlint",
-        description="CostLint — Pre-merge AI token cost & loop safety linter",
+        description="CostLint - Pre-merge AI token cost & loop safety linter",
     )
     subparsers = parser.add_subparsers(dest="command", help="Command to run")
 
@@ -74,8 +74,18 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _make_console_safe() -> None:
+    """Never crash on characters the console can't encode (e.g. cp1252 on Windows)."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass  # not a TextIOWrapper (e.g. captured in tests)
+
+
 def main(argv: list[str] | None = None):
     """Main CLI entry point."""
+    _make_console_safe()
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -209,7 +219,7 @@ async def _generate_patches_async(findings_by_source: dict[str, list], model: st
             )
             patches.append(patch)
         except Exception as e:
-            print(f"⚠ Error generating patch for {display_path}: {e}", file=sys.stderr)
+            print(f"WARNING: Error generating patch for {display_path}: {e}", file=sys.stderr)
 
     return patches
 
@@ -244,7 +254,7 @@ def _print_summary_table(report: ScanReport):
 
     badges = {"high": "[HIGH]", "medium": "[MED]", "low": "[LOW]"}
     for f in report.findings:
-        file_path = f.file_path if len(f.file_path) <= file_width else "…" + f.file_path[-(file_width - 1):]
+        file_path = f.file_path if len(f.file_path) <= file_width else "..." + f.file_path[-(file_width - 3):]
         print(
             f"{f.rule_id:<7} {badges.get(f.severity, '[?]'):<8} {f.line_number:<6} "
             f"{file_path:<{file_width}} {f.title[:28]:<28} ${f.estimated_monthly_waste_usd:>9.2f}"

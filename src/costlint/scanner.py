@@ -19,8 +19,25 @@ SKIP_DIRS = {
 
 # --- LLM call detection (CL001, CL004) -------------------------------------------------
 
-# Attribute chains that are unambiguously LLM completion endpoints (also used by CL003).
-LLM_ENDPOINTS = ("completions.create", "messages.create", "responses.create", "generate_content")
+# LLM completion endpoints (also used by CL003), matched on whole attribute segments:
+# <object>.<method> at the end of the chain, e.g. client.chat.completions.create,
+# client.messages.create, openai.ChatCompletion.create, client.responses.parse.
+COMPLETION_OBJECTS = {"completions", "completion", "chatcompletion", "messages", "responses"}
+COMPLETION_METHODS = {
+    "create", "acreate", "parse", "stream",
+    "create_with_completion", "create_partial", "create_iterable",  # instructor
+}
+# Chains whose <object>.<method> looks like an endpoint but generates nothing,
+# e.g. client.beta.threads.messages.create (adds a message to an Assistants thread).
+NON_COMPLETION_PARENTS = {"threads"}
+# Methods that always generate (Gemini).
+COMPLETION_FUNCS = {"generate_content", "generate_content_async"}
+# Function-style APIs, e.g. litellm.completion(model=..., messages=...) or a bare
+# `completion(...)` imported from litellm; only counted with a model=/messages= argument.
+COMPLETION_FUNCTIONS = {"completion", "acompletion", "text_completion", "atext_completion"}
+# Arguments that identify a generation request. `client.messages.create(to=..., body=...)`
+# without any of them is an SMS API (Twilio, Plivo), not an LLM call.
+LLM_REQUEST_KWARGS = {"model", "messages", "input", "prompt", "contents", "system", "instructions"}
 # Methods that are LLM/agent calls regardless of the object they're called on.
 ALWAYS_LLM_METHODS = {"send_and_wait", "generate_content", "call_tool", "run_tool", "execute_tool"}
 # Methods that are LLM calls only when the object chain looks LLM-related.
@@ -42,7 +59,7 @@ NON_LLM_TOKENS = {
 LLM_NAME_TOKENS = {
     "classify", "generate", "invoke", "chat", "ask", "predict", "infer", "inference", "prompt",
     "llm", "agent", "summarize", "summarise", "gpt", "claude", "openai", "anthropic", "gemini",
-    "copilot", "completion",
+    "copilot",
 }
 UTILITY_FUNCS = {
     "max", "min", "sum", "len", "abs", "round", "divmod", "str", "format", "type", "isinstance",
@@ -55,12 +72,12 @@ TURN_GUARD_HINTS = ("max_turn", "max_step", "max_retri", "max_attempt", "max_ite
 
 # A name is dynamic if its tokens contain every token of one of these hints.
 DYNAMIC_NAME_HINTS = [
-    {"timestamp"}, {"now"}, {"today"}, {"uuid"},
+    {"timestamp"}, {"now"}, {"uuid"},  # not "today": a date changes once a day, not per request
     {"user", "id"}, {"session", "id"}, {"request", "id"}, {"trace", "id"},
     {"conversation", "id"}, {"thread", "id"}, {"current", "time"}, {"current", "date"},
 ]
 DYNAMIC_CALL_TOKENS = {
-    "now", "utcnow", "today", "time", "uuid", "random", "randint", "choice", "urandom",
+    "now", "utcnow", "time", "uuid", "random", "randint", "choice", "urandom",
     "token", "perf", "monotonic",
 }
 SYSTEM_KWARGS = {"system", "system_instruction", "system_prompt", "instructions"}
@@ -84,7 +101,39 @@ LIGHTWEIGHT_MAX_LINES = 15
 
 # --- Browser MCP (CL005) ---------------------------------------------------------------
 
-BROWSER_MCP_TOKENS = ("playwright", "puppeteer", "browser", "chrome-devtools", "selenium")
+# Browser-automation engines that identify a browser MCP server package/command, e.g.
+# "@playwright/mcp", "puppeteer-mcp-server", "chrome-devtools-mcp", "@browsermcp/mcp".
+BROWSER_MCP_TOKENS = (
+    "playwright", "puppeteer", "chrome-devtools", "selenium", "browserbase", "browsermcp", "hyperbrowser",
+)
+# A package/command-shaped string: optional @scope/, name, optional @version.
+_PACKAGE_LIKE = re.compile(r"^(@[a-z0-9][\w.-]*/)?[a-z0-9][\w./-]*(@[\w.^~-]+)?$")
+
+# --- Human-paced loops (CL001) ---------------------------------------------------------
+
+# A loop that blocks on user input runs at human speed, not as a runaway agent loop.
+USER_INPUT_CALLS = {
+    "input", "raw_input", "getpass", "getpass.getpass", "sys.stdin.readline",
+    "click.prompt", "typer.prompt", "ainput", "aioconsole.ainput",
+}
+USER_INPUT_METHODS = {"receive_text", "receive_json", "receive_bytes", "chat_input"}
+# Helper names that read user input, e.g. self.get_input(), prompt_user(), ask_user().
+USER_INPUT_NAME_HINTS = [
+    {"get", "input"}, {"read", "input"}, {"wait", "input"}, {"prompt", "user"}, {"ask", "user"},
+    {"wait", "user"}, {"get", "user", "message"}, {"read", "user", "message"}, {"next", "input"},
+    {"record", "audio"}, {"listen"},
+]
+# Worker loops that block on a queue/socket are paced by incoming work, e.g.
+# `item = await self._queue.get()` or `msg = await ws.recv()`.
+PACED_METHODS = {"get", "poll"}
+PACED_SOURCE_TOKENS = {
+    "queue", "inbox", "mailbox", "websocket", "ws", "socket", "channel", "consumer", "subscription",
+}
+# Methods that block until a message/event arrives, on any object (`await transport.receive(box)`).
+BLOCKING_RECEIVE_METHODS = {"recv", "receive", "receive_message", "receive_messages", "recv_json"}
+# Calls in an except-handler that suggest the retry count is tracked elsewhere
+# (e.g. `self._start_next_attempt(...)`, `self._increment_retry()`).
+DELEGATED_RETRY_TOKENS = {"attempt", "attempts", "retry", "retries"}
 
 
 def _tokens(name: str) -> set[str]:
@@ -94,6 +143,46 @@ def _tokens(name: str) -> set[str]:
         for tok in re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", part):
             out.add(tok.lower())
     return out
+
+
+def _is_browser_mcp_server(value: str) -> bool:
+    """True for strings that name a browser-automation MCP server package or command.
+
+    Python module paths (browser_use.mcp.client), identifiers (browser_use_mcp_errors) and
+    tool names (mcp__puppeteer__navigate) are not server references.
+    """
+    v = value.lower()
+    if len(v) > 120 or "__" in v or not any(c in v for c in "-/@") or not _PACKAGE_LIKE.match(v):
+        return False
+    words = set(re.split(r"[@/._-]+", v))
+    if "mcp" not in words and "modelcontextprotocol" not in v and "browsermcp" not in v:
+        return False
+    if any(tok in v for tok in BROWSER_MCP_TOKENS):
+        return True
+    # A generic "browser" only counts in an explicit server package: @x/...browser, mcp-server-browser.
+    return "browser" in words and (v.startswith("@") or "server" in words)
+
+
+def _is_completion_endpoint(node: ast.Call) -> bool:
+    """True if the call is an LLM text-generation endpoint (see COMPLETION_* above)."""
+    func = node.func
+    kwargs = {k.arg for k in node.keywords if k.arg}
+    if isinstance(func, ast.Name):
+        return func.id in COMPLETION_FUNCTIONS and bool(kwargs & {"model", "messages"})
+    if not isinstance(func, ast.Attribute):
+        return False
+    parts = _full_name(func).split(".")
+    method = parts[-1]
+    if method in COMPLETION_FUNCS:
+        return True
+    if method in COMPLETION_FUNCTIONS:
+        return bool(kwargs & {"model", "messages"})
+    if len(parts) < 2 or parts[-2].lower() not in COMPLETION_OBJECTS or method not in COMPLETION_METHODS:
+        return False
+    if len(parts) >= 3 and parts[-3].lower() in NON_COMPLETION_PARENTS:
+        return False
+    unpacks_kwargs = any(k.arg is None for k in node.keywords)
+    return bool(kwargs & LLM_REQUEST_KWARGS) or unpacks_kwargs or (not kwargs and bool(node.args))
 
 
 def _full_name(node: ast.expr) -> str:
@@ -179,7 +268,7 @@ class _CostLeakScanner(ast.NodeVisitor):
         self.findings: list[Finding] = []
         self.lines = source_code.splitlines()
         self.current_function: str | None = None
-        self._cl005_lines: set[int] = set()
+        self._cl005_reported = False
 
         # Module-level string constants, used to resolve model names and prompt lengths.
         self.variable_values: dict[str, str] = {}
@@ -209,6 +298,26 @@ class _CostLeakScanner(ast.NodeVisitor):
                     isinstance(n, ast.Call) and self._is_llm_call(n) for n in _walk_shallow(func)
                 ):
                     self.local_llm_functions.add(func.name)
+                    changed = True
+
+        # Gemini's legacy SDK sets the output limit on the model object:
+        # genai.GenerativeModel(name, generation_config={"max_output_tokens": ...}).
+        self.model_level_output_limit = any(
+            isinstance(n, ast.Call) and _full_name(n.func).endswith("GenerativeModel")
+            and any(k.arg in ("generation_config", "config") or k.arg is None for k in n.keywords)
+            for n in ast.walk(tree)
+        )
+
+        # Functions that (transitively) block on user input, e.g. a setup wizard calling input().
+        self.local_input_functions: set[str] = set()
+        changed = True
+        while changed:
+            changed = False
+            for func in funcs:
+                if func.name not in self.local_input_functions and any(
+                    isinstance(n, ast.Call) and self._waits_for_input(n) for n in _walk_shallow(func)
+                ):
+                    self.local_input_functions.add(func.name)
                     changed = True
 
     # ------------------------------------------------------------------ visitors
@@ -247,11 +356,11 @@ class _CostLeakScanner(ast.NodeVisitor):
                     f"{PREFIX_WINDOW} characters, so the prompt cache prefix changes on every call.",
                 )
 
-        if self._is_llm_completion_call(node) and not self._has_max_tokens_kwarg(node):
+        if self._is_llm_completion_call(node) and not self._has_max_tokens_kwarg(node)                 and not self._capped_by_model_config(node):
             self._add(
                 "CL003", "Missing Output Token Limit", "medium", node,
-                explanation="LLM call lacks max_tokens constraint. Uncapped output can exceed budget.",
-                fix="Add max_tokens parameter: `max_tokens=250`",
+                explanation="LLM call has no output token limit. Uncapped output can exceed budget.",
+                fix="Add an output limit sized to the expected reply (e.g. `max_tokens=...`).",
             )
         self.generic_visit(node)
 
@@ -286,15 +395,9 @@ class _CostLeakScanner(ast.NodeVisitor):
         value = node.value
         if not isinstance(value, str) or id(node) in self._docstring_ids:
             return
-        lowered = value.lower()
-        if (
-            len(value) <= 120
-            and not any(c.isspace() for c in value)
-            and "mcp" in lowered
-            and any(tok in lowered for tok in BROWSER_MCP_TOKENS)
-            and node.lineno not in self._cl005_lines
-        ):
-            self._cl005_lines.add(node.lineno)
+        # One finding per file: a server is usually referenced in several places.
+        if not self._cl005_reported and _is_browser_mcp_server(value):
+            self._cl005_reported = True
             self._add(
                 "CL005", "Stateful Browser MCP Server", "low", node,
                 explanation=(
@@ -308,17 +411,92 @@ class _CostLeakScanner(ast.NodeVisitor):
     # ------------------------------------------------------------------ CL001
 
     def _check_unbounded_loop(self, node: ast.While | ast.For | ast.AsyncFor) -> None:
-        if not self._loop_is_unbounded(node):
+        if not self._loop_runs_forever(node) or self._has_turn_guard(node):
             return
-        if not any(isinstance(n, ast.Call) and self._is_llm_call(n) for n in _walk_shallow(node)):
+        calls = [n for n in _walk_shallow(node) if isinstance(n, ast.Call)]
+        if not any(self._is_llm_call(n) for n in calls):
+            return
+        if any(self._waits_for_input(n) for n in calls):
+            return  # paced by a human or a work queue, not a runaway agent loop
+        if not self._has_exit(node.body):
+            explanation = (
+                "Loop that calls an LLM/agent has no exit and no maximum turn/retry guard, "
+                "so it can run (and bill) indefinitely."
+            )
+        elif self._retries_on_error(node.body):
+            explanation = (
+                "Loop retries the LLM/agent call on errors with no attempt limit: if the call keeps "
+                "failing (invalid output, rate limits, outages) it is retried forever, billing every attempt."
+            )
+        else:
             return
         self._add(
             "CL001", "Unbounded Agent / Tool Retry Loop", "high", node,
-            explanation="Loop lacks a maximum turn/retry guard. This can cause runaway loops with exponential cost growth.",
+            explanation=explanation,
             fix="Add a counter-based guard: `max_turns = 5` with break on iteration limit.",
         )
 
-    def _loop_is_unbounded(self, node: ast.While | ast.For | ast.AsyncFor) -> bool:
+    def _waits_for_input(self, node: ast.Call) -> bool:
+        name = _full_name(node.func)
+        if name in USER_INPUT_CALLS or name.endswith("Prompt.ask"):
+            return True
+        local = getattr(self, "local_input_functions", set())
+        if isinstance(node.func, ast.Name) and node.func.id in local:
+            return True
+        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)                 and node.func.value.id in ("self", "cls") and node.func.attr in local:
+            return True
+        last = name.rsplit(".", 1)[-1]
+        if any(hint <= _tokens(last) for hint in USER_INPUT_NAME_HINTS):
+            return True
+        if not isinstance(node.func, ast.Attribute):
+            return False
+        if node.func.attr in USER_INPUT_METHODS or node.func.attr in BLOCKING_RECEIVE_METHODS:
+            return True
+        if node.func.attr == "wait" and not node.args and not node.keywords:
+            return True  # await event.wait()
+        owner = _full_name(node.func.value)
+        return node.func.attr in PACED_METHODS and bool(_tokens(owner) & PACED_SOURCE_TOKENS)
+
+    @classmethod
+    def _retries_on_error(cls, body: list[ast.stmt]) -> bool:
+        """True if an exception handler swallows an error and lets the loop go round again,
+        skipping the loop's exit: `try: ...; return x` / `except: continue` (or pass)."""
+        for node in cls._loop_level_nodes(body):
+            if not isinstance(node, ast.Try):
+                continue
+            body_exits = cls._has_exit(node.body)
+            for handler in node.handlers:
+                if cls._has_exit(handler.body) or cls._delegates_retry_count(handler.body):
+                    continue
+                retries = any(isinstance(n, ast.Continue) for n in cls._loop_level_nodes(handler.body))
+                if retries or body_exits:
+                    return True
+        return False
+
+    @staticmethod
+    def _delegates_retry_count(body: list[ast.stmt]) -> bool:
+        for stmt in body:
+            for n in ast.walk(stmt):
+                if isinstance(n, ast.Call):
+                    last = _full_name(n.func).rsplit(".", 1)[-1]
+                    if _tokens(last) & DELEGATED_RETRY_TOKENS:
+                        return True
+        return False
+
+    @staticmethod
+    def _loop_level_nodes(body: list[ast.stmt]) -> Iterator[ast.AST]:
+        """Nodes in a loop body, excluding nested loops, functions and classes."""
+        stack: list[ast.AST] = list(body)
+        while stack:
+            node = stack.pop()
+            yield node
+            if not isinstance(node, (ast.For, ast.AsyncFor, ast.While, ast.FunctionDef,
+                                     ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                stack.extend(ast.iter_child_nodes(node))
+
+    def _loop_runs_forever(self, node: ast.While | ast.For | ast.AsyncFor) -> bool:
+        """True if the loop's own condition never ends it: while True, `while not done` with
+        `done` never updated, for x in itertools.count(), ..."""
         if isinstance(node, ast.While):
             test = node.test
             if isinstance(test, ast.Constant):
@@ -331,12 +509,12 @@ class _CostLeakScanner(ast.NodeVisitor):
             else:
                 # while not done: / while self.running: is bounded if the body updates the flag
                 test_names = {_full_name(n) for n in ast.walk(test) if isinstance(n, (ast.Name, ast.Attribute))}
-                if test_names & self._assigned_names(node.body):
+                if test_names & (self._assigned_names(node.body) | self._mutated_names(node.body)):
                     return False
         else:
             if not self._is_infinite_iterator(node.iter):
                 return False  # for x in items / range(n): bounded
-        return not self._has_exit(node.body) and not self._has_turn_guard(node)
+        return True
 
     @staticmethod
     def _is_infinite_iterator(node: ast.expr) -> bool:
@@ -364,6 +542,16 @@ class _CostLeakScanner(ast.NodeVisitor):
                         if isinstance(sub, (ast.Name, ast.Attribute)):
                             names.add(_full_name(sub))
         return names
+
+    @staticmethod
+    def _mutated_names(body: list[ast.stmt]) -> set[str]:
+        """Objects a method is called on in the body (`pending.extend(x)` may change `while not pending`)."""
+        return {
+            _full_name(n.func.value)
+            for stmt in body for n in ast.walk(stmt)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and isinstance(n.func.value, (ast.Name, ast.Attribute))
+        }
 
     @staticmethod
     def _has_exit(body: list[ast.stmt]) -> bool:
@@ -399,11 +587,11 @@ class _CostLeakScanner(ast.NodeVisitor):
         func = node.func
         if isinstance(func, ast.Attribute):
             full = _full_name(func)
-            if any(endpoint in full for endpoint in LLM_ENDPOINTS):
+            if _is_completion_endpoint(node):
                 return True
             if func.attr in ALWAYS_LLM_METHODS:
                 return True
-            if _base_name(func) in ("self", "cls") and func.attr in self.local_llm_functions:
+            if isinstance(func.value, ast.Name) and func.value.id in ("self", "cls")                     and func.attr in self.local_llm_functions:
                 return True
             if func.attr.lower() in GENERIC_LLM_METHODS:
                 chain_tokens = _tokens(full.rsplit(".", 1)[0]) if "." in full else set()
@@ -412,7 +600,7 @@ class _CostLeakScanner(ast.NodeVisitor):
                 return bool(chain_tokens & LLM_OBJECT_TOKENS)
             return False
         if isinstance(func, ast.Name):
-            if func.id in self.local_llm_functions:
+            if _is_completion_endpoint(node) or func.id in self.local_llm_functions:
                 return True
             if func.id.lower() in UTILITY_FUNCS:
                 return False
@@ -422,8 +610,16 @@ class _CostLeakScanner(ast.NodeVisitor):
     # ------------------------------------------------------------------ CL002
 
     def _check_system_assignment(self, name: str, value: ast.expr, node: ast.AST) -> None:
-        lowered = name.lower()
-        if "system" in lowered or "instruction" in lowered:
+        toks = _tokens(name)
+        # "instruction" alone is usually a user task instruction, not the system prompt.
+        if not ("system" in toks or "instructions" in toks):
+            return
+        # Only string-building values are prompts; `system_tokens = count(...)` is not.
+        is_text = isinstance(value, (ast.JoinedStr, ast.BinOp, ast.List, ast.Constant)) or (
+            isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+            and value.func.attr in ("format", "join")
+        )
+        if is_text:
             self._check_prompt_prefix(
                 value, node,
                 f"System prompt has dynamic content in its first {PREFIX_WINDOW} characters, "
@@ -431,6 +627,10 @@ class _CostLeakScanner(ast.NodeVisitor):
             )
 
     def _check_prompt_prefix(self, value: ast.expr, node: ast.AST, explanation: str) -> None:
+        if self.current_function is None:
+            # Module/class-level code runs once at import, so even datetime.now() or uuid4()
+            # there gives every request the same prompt; only per-call construction breaks caching.
+            return
         offset = self._dynamic_offset(value)
         if offset is not None and offset < PREFIX_WINDOW:
             self._add(
@@ -471,6 +671,8 @@ class _CostLeakScanner(ast.NodeVisitor):
                 return self._placeholder_offset(node.func.value, "{")
             if node.func.attr == "join":
                 return 0 if any(self._is_dynamic_expr(a) for a in node.args) else None
+        if isinstance(node, ast.Call) and _full_name(node.func).rsplit(".", 1)[-1][:1].isupper():
+            return None  # SystemPromptPart(text, timestamp=...): an object, not a prompt string
         return 0 if self._is_dynamic_expr(node) else None
 
     @staticmethod
@@ -502,6 +704,20 @@ class _CostLeakScanner(ast.NodeVisitor):
         toks = _tokens(name)
         return any(hint <= toks for hint in DYNAMIC_NAME_HINTS)
 
+    @staticmethod
+    def _is_date_granularity(node: ast.Call) -> bool:
+        """date.today(), x.date(), or strftime() with a format that has no time-of-day fields."""
+        name = _full_name(node.func)
+        if name in ("date.today", "datetime.date.today") or (
+            isinstance(node.func, ast.Attribute) and node.func.attr == "date" and not node.args
+        ):
+            return True
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "strftime" and node.args:
+            fmt = node.args[0]
+            if isinstance(fmt, ast.Constant) and isinstance(fmt.value, str):
+                return not re.search(r"%-?[HIMSfXcTprsRk]", fmt.value)
+        return False
+
     def _is_dynamic_expr(self, node: ast.AST | None) -> bool:
         """True if the expression's value changes per request (times, IDs, randomness)."""
         if node is None or isinstance(node, ast.Constant):
@@ -513,6 +729,10 @@ class _CostLeakScanner(ast.NodeVisitor):
                 return False  # CONFIG.value
             return self._name_is_dynamic(node.attr) or self._is_dynamic_expr(node.value)
         if isinstance(node, ast.Call):
+            if self._is_date_granularity(node):
+                return False  # changes once a day: one cache miss per day, not per request
+            if _full_name(node.func) in ("datetime.today", "datetime.datetime.today"):
+                return True  # a datetime, including the time of day
             func_name = node.func.attr if isinstance(node.func, ast.Attribute) else _full_name(node.func)
             if _tokens(func_name) & DYNAMIC_CALL_TOKENS:
                 return True
@@ -542,10 +762,13 @@ class _CostLeakScanner(ast.NodeVisitor):
 
     @staticmethod
     def _is_llm_completion_call(node: ast.Call) -> bool:
-        if isinstance(node.func, ast.Attribute):
-            full = _full_name(node.func)
-            return any(endpoint in full for endpoint in LLM_ENDPOINTS)
-        return False
+        return _is_completion_endpoint(node)
+
+    def _capped_by_model_config(self, node: ast.Call) -> bool:
+        return (
+            self.model_level_output_limit and isinstance(node.func, ast.Attribute)
+            and node.func.attr in COMPLETION_FUNCS
+        )
 
     @staticmethod
     def _has_max_tokens_kwarg(node: ast.Call) -> bool:
@@ -560,7 +783,7 @@ class _CostLeakScanner(ast.NodeVisitor):
             arg = keyword.arg.lower()
             if any(x in arg for x in ("max_token", "max_output", "max_completion")):
                 return True
-            if arg == "config":
+            if arg in ("config", "generation_config"):
                 return True
         return False
 
