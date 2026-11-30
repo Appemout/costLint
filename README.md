@@ -29,7 +29,7 @@ All rules are heuristics. They are tuned to avoid noise, but they will sometimes
 
 ## Quick start
 
-Requires Python 3.10+.
+Requires Python 3.10+ (live auto-patching with the Copilot SDK needs 3.11+).
 
 ```bash
 python -m venv .venv
@@ -93,7 +93,7 @@ Files written to `--out`:
 
 ## Live auto-patching (optional)
 
-Without `--no-ai`, CostLint sends each affected file to a [Copilot SDK](https://pypi.org/project/microsoft-copilot-sdk/) session (requires `pip install -e ".[ai]"`, a Copilot subscription and `copilot login`):
+Without `--no-ai`, CostLint sends each affected file to a [Copilot SDK](https://pypi.org/project/microsoft-copilot-sdk/) session (requires Python 3.11+, `pip install -e ".[ai]"`, a Copilot subscription and `copilot login`):
 
 ```bash
 costlint scan samples/bad_support_agent.py --out ./report

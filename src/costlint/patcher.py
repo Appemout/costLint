@@ -8,6 +8,7 @@ dry-run TODO comments whenever the AI path can't produce valid code.
 import ast
 import difflib
 import os
+import sys
 
 from .models import Finding, PatchResult
 
@@ -209,10 +210,11 @@ async def _generate_copilot_patch(
     try:
         import copilot
     except ImportError:
-        return _generate_dry_run_patch(
-            file_path, source_code, findings,
-            note="Copilot SDK not installed (pip install \"costlint[ai]\"); added TODO comments instead.",
-        )
+        if sys.version_info < (3, 11):
+            note = "Live patching needs Python 3.11+ (Copilot SDK requirement); added TODO comments instead."
+        else:
+            note = "Copilot SDK not installed (pip install \"costlint[ai]\"); added TODO comments instead."
+        return _generate_dry_run_patch(file_path, source_code, findings, note=note)
 
     model = model or os.environ.get("COSTLINT_MODEL") or DEFAULT_MODEL
     try:

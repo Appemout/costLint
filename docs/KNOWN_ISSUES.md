@@ -56,6 +56,8 @@ Each issue has a stable ID used by [FIX_PLAN.md](FIX_PLAN.md).
 | APP-3 | P2 | UI | `requirements.txt` didn't install CostLint itself (`src/` layout) → `import costlint` likely fails on Streamlit Cloud | 🔍 | ✔ Phase 5 — `.[ui,ai]` (not verified on Cloud) |
 | DOC-4 | P3 | Repo | Six AI-generated status files clutter the root; stray `src/__init__.py` | 🔍 | ✔ Phase 5 — moved to docs/archive/ |
 | RW-1..14 | P1/P2 | Scanner, patcher, CLI | False alarms and missed leaks found on 33 real repos: CL005 noise, human-paced loops, missed retry loops and LiteLLM calls, substring endpoint matching, module-level/date-only CL002, fixed `max_tokens=250` auto-fix, Windows console crash | ✅ real repos | ✔ `fix/real-world-accuracy`, see [REAL_WORLD_TESTING.md](REAL_WORLD_TESTING.md) |
+| CI-7 | P2 | Tests | Test snippets used Python 3.12-only f-string quoting; on 3.10/3.11 they failed to parse and some "not flagged" tests passed without testing anything (caught by CI on PR #5) | ✅ CI | ✔ Quoting fixed; CL002 test helper now asserts every snippet parses |
+| PKG-1 | P1 | Packaging | `microsoft-copilot-sdk` requires Python 3.11+, but `costlint[ai]` claimed 3.10 support, so installing it failed on 3.10 | ✅ uv on 3.10 | ✔ `python_version >= '3.11'` marker; on 3.10 live mode explains it needs 3.11+ |
 
 ---
 

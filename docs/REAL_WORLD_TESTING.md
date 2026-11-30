@@ -98,6 +98,7 @@ Each item has regression tests in [tests/test_real_world_patterns.py](../tests/t
 - CL001 flags daemon/monitor loops that call an LLM on a timer with no exit (e.g. swarms). That is usually worth a look, but it may be intended.
 - Interprocedural analysis is limited to one file. A limit or input call in another module isn't seen.
 - CL004 never fired on real code; its precision in the wild is unknown.
+- Files are parsed with the grammar of the Python running CostLint. If you scan code that uses newer syntax (e.g. 3.12 f-string quoting) from Python 3.10/3.11, those files are skipped silently. Run CostLint on the same Python version as your project.
 
 ## Reproduce
 

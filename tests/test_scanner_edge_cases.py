@@ -17,7 +17,9 @@ def in_func(code: str) -> str:
 
 
 def cl002(code: str):
-    return rules(in_func(code), "CL002")
+    wrapped = in_func(code)
+    compile(wrapped, "<snippet>", "exec")  # a snippet that doesn't parse would pass vacuously
+    return rules(wrapped, "CL002")
 
 
 class TestCL002:
@@ -76,13 +78,13 @@ class TestCL002:
         assert rules(code, "CL002") == [] and len(cl002(code)) == 1
 
     @pytest.mark.parametrize("expr", [
-        'today.strftime("%Y-%m-%d")', 'datetime.now().strftime("%B %d, %Y")', "date.today()",
-        "datetime.now().date()", 'now.strftime("%A, %B %-d, %Y")',
+        "today.strftime('%Y-%m-%d')", "datetime.now().strftime('%B %d, %Y')", "date.today()",
+        "datetime.now().date()", "now.strftime('%A, %B %-d, %Y')",
     ])
     def test_date_only_values_are_not_per_request(self, expr):  # khoj, gpt-researcher
         assert cl002(f'system_prompt = f"Today is {{{expr}}}. You are helpful."') == []
 
-    @pytest.mark.parametrize("expr", ['datetime.now().strftime("%Y-%m-%d %H:%M")', "datetime.now()", "datetime.today()"])
+    @pytest.mark.parametrize("expr", ["datetime.now().strftime('%Y-%m-%d %H:%M')", "datetime.now()", "datetime.today()"])
     def test_time_of_day_values_are_flagged(self, expr):
         assert len(cl002(f'system_prompt = f"Now is {{{expr}}}. You are helpful."')) == 1
 
