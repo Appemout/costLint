@@ -103,7 +103,7 @@ Each item has regression tests in [tests/test_real_world_patterns.py](../tests/t
 ## Reproduce
 
 ```bash
-pip install costlint   # or the wheel / pip install -e .
+pip install "git+https://github.com/Appemout/costLint"
 git clone --depth 1 https://github.com/yoheinakajima/babyagi
 costlint scan babyagi --no-ai --out ./babyagi-report
 ```
