@@ -1,7 +1,7 @@
 """Pydantic v2 schemas for CostLint findings, cost breakdown, and patches."""
 
 from typing import Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 
 class Finding(BaseModel):
@@ -24,13 +24,41 @@ class Finding(BaseModel):
 
 
 class CostSummary(BaseModel):
-    """Aggregated cost summary across all findings."""
+    """Aggregated, illustrative cost of the detected leaks (not total API spend).
+
+    - waste: estimated monthly cost attributable to the findings
+    - recoverable: the part of that waste the recommended fixes remove
+    - residual: waste that remains after the fixes (waste - recoverable)
+    """
 
     runs_per_month: int = Field(ge=1)
-    estimated_current_monthly_usd: float = Field(ge=0.0)
-    estimated_optimized_monthly_usd: float = Field(ge=0.0)
-    estimated_monthly_savings_usd: float = Field(ge=0.0)
-    savings_percentage: float = Field(ge=0.0, le=100.0)
+    estimated_monthly_waste_usd: float = Field(ge=0.0)
+    estimated_monthly_recoverable_usd: float = Field(ge=0.0)
+    estimated_monthly_residual_usd: float = Field(ge=0.0)
+    recoverable_percentage: float = Field(ge=0.0, le=100.0)
+
+    # Deprecated names from 0.1.x, still emitted in JSON for one release so existing
+    # readers of report.json keep working. They were mislabelled: "current spend" was
+    # always total waste, not real spend.
+    @computed_field(description="Deprecated alias of estimated_monthly_waste_usd")
+    @property
+    def estimated_current_monthly_usd(self) -> float:
+        return self.estimated_monthly_waste_usd
+
+    @computed_field(description="Deprecated alias of estimated_monthly_residual_usd")
+    @property
+    def estimated_optimized_monthly_usd(self) -> float:
+        return self.estimated_monthly_residual_usd
+
+    @computed_field(description="Deprecated alias of estimated_monthly_recoverable_usd")
+    @property
+    def estimated_monthly_savings_usd(self) -> float:
+        return self.estimated_monthly_recoverable_usd
+
+    @computed_field(description="Deprecated alias of recoverable_percentage")
+    @property
+    def savings_percentage(self) -> float:
+        return self.recoverable_percentage
 
 
 class PatchResult(BaseModel):
