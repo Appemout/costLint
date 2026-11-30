@@ -2,591 +2,639 @@
 
 import ast
 import os
+import re
+from collections.abc import Iterator
 from pathlib import Path
 
 from .models import Finding
 
+# Prompt caches key on the leading part of the prompt; dynamic content after this many
+# characters is assumed not to break the cacheable prefix (CL002).
+PREFIX_WINDOW = 250
+
+SKIP_DIRS = {
+    ".venv", "venv", "env", "__pycache__", ".git", "node_modules", "tests", "test",
+    ".tox", ".nox", ".mypy_cache", ".pytest_cache", "build", "dist", "site-packages", ".eggs",
+}
+
+# --- LLM call detection (CL001, CL004) -------------------------------------------------
+
+# Attribute chains that are unambiguously LLM completion endpoints (also used by CL003).
+LLM_ENDPOINTS = ("completions.create", "messages.create", "responses.create", "generate_content")
+# Methods that are LLM/agent calls regardless of the object they're called on.
+ALWAYS_LLM_METHODS = {"send_and_wait", "generate_content", "call_tool", "run_tool", "execute_tool"}
+# Methods that are LLM calls only when the object chain looks LLM-related.
+GENERIC_LLM_METHODS = {
+    "create", "acreate", "invoke", "ainvoke", "send", "generate", "run", "arun", "stream",
+    "complete", "chat", "ask", "execute", "kickoff", "predict",
+}
+LLM_OBJECT_TOKENS = {
+    "client", "agent", "agents", "runner", "llm", "llms", "chat", "chain", "openai",
+    "anthropic", "copilot", "mcp", "genai", "gemini", "claude", "gpt", "completions",
+    "messages", "responses", "assistant", "crew",
+}
+NON_LLM_TOKENS = {
+    "http", "httpx", "requests", "redis", "db", "sql", "sqlite", "s3", "boto", "boto3", "sqs",
+    "kafka", "socket", "smtp", "ftp", "queue", "cursor", "subprocess", "process", "pool",
+    "executor", "thread",
+}
+# Whole-word tokens in a bare function name that suggest it calls an LLM.
+LLM_NAME_TOKENS = {
+    "classify", "generate", "invoke", "chat", "ask", "predict", "infer", "inference", "prompt",
+    "llm", "agent", "summarize", "summarise", "gpt", "claude", "openai", "anthropic", "gemini",
+    "copilot", "completion",
+}
+UTILITY_FUNCS = {
+    "max", "min", "sum", "len", "abs", "round", "divmod", "str", "format", "type", "isinstance",
+    "hasattr", "getattr", "setattr", "id", "enumerate", "zip", "map", "filter", "sorted",
+    "reversed", "range", "list", "dict", "set", "tuple", "print", "open",
+}
+TURN_GUARD_HINTS = ("max_turn", "max_step", "max_retri", "max_attempt", "max_iter", "iteration")
+
+# --- Dynamic content detection (CL002) -------------------------------------------------
+
+# A name is dynamic if its tokens contain every token of one of these hints.
+DYNAMIC_NAME_HINTS = [
+    {"timestamp"}, {"now"}, {"today"}, {"uuid"},
+    {"user", "id"}, {"session", "id"}, {"request", "id"}, {"trace", "id"},
+    {"conversation", "id"}, {"thread", "id"}, {"current", "time"}, {"current", "date"},
+]
+DYNAMIC_CALL_TOKENS = {
+    "now", "utcnow", "today", "time", "uuid", "random", "randint", "choice", "urandom",
+    "token", "perf", "monotonic",
+}
+SYSTEM_KWARGS = {"system", "system_instruction", "system_prompt", "instructions"}
+
+# --- Flagship models (CL004) -----------------------------------------------------------
+
+FLAGSHIP_MODEL_PATTERNS = [
+    re.compile(p)
+    for p in (
+        r"opus",
+        r"fable",
+        r"gpt-5-pro",
+        r"gpt-4\.5",
+        r"(?<![a-z0-9])o[13](?![a-z0-9])(?!-mini)",  # o1 / o3 / o1-preview, not o1-mini / gpt-4o
+    )
+]
+LIGHTWEIGHT_NAME_HINTS = (
+    "classify", "route", "tag", "triage", "extract", "summarize", "parse", "check", "validate",
+)
+LIGHTWEIGHT_MAX_LINES = 15
+
+# --- Browser MCP (CL005) ---------------------------------------------------------------
+
+BROWSER_MCP_TOKENS = ("playwright", "puppeteer", "browser", "chrome-devtools", "selenium")
+
+
+def _tokens(name: str) -> set[str]:
+    """Split a dotted/snake_case/camelCase identifier into lowercase word tokens."""
+    out: set[str] = set()
+    for part in re.split(r"[._\-]+", name):
+        for tok in re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", part):
+            out.add(tok.lower())
+    return out
+
+
+def _full_name(node: ast.expr) -> str:
+    """Reconstruct an attribute chain: client.chat.completions.create."""
+    if isinstance(node, ast.Attribute):
+        base = _full_name(node.value)
+        return f"{base}.{node.attr}" if base else node.attr
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Call):
+        return _full_name(node.func)
+    return ""
+
+
+def _base_name(node: ast.expr) -> str:
+    while isinstance(node, (ast.Attribute, ast.Call, ast.Subscript)):
+        node = node.func if isinstance(node, ast.Call) else node.value
+    return node.id if isinstance(node, ast.Name) else ""
+
+
+def _walk_shallow(node: ast.AST) -> Iterator[ast.AST]:
+    """Like ast.walk, but doesn't descend into nested functions, classes or lambdas."""
+    stack = list(ast.iter_child_nodes(node))
+    while stack:
+        child = stack.pop()
+        yield child
+        if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            stack.extend(ast.iter_child_nodes(child))
+
+
+def iter_python_files(target_path: str | Path) -> Iterator[Path]:
+    """Yield the Python files CostLint scans for a path.
+
+    An explicitly passed file is always yielded. Directories are walked in sorted order,
+    skipping SKIP_DIRS and test files (test_*.py, *_test.py).
+    """
+    target = Path(target_path)
+    if target.is_file():
+        if target.suffix == ".py":
+            yield target
+        return
+    if not target.is_dir():
+        return
+    for root, dirs, files in os.walk(target):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        for name in sorted(files):
+            if not name.endswith(".py"):
+                continue
+            if name.startswith("test_") or name.endswith("_test.py"):
+                continue
+            yield Path(root) / name
+
 
 def scan_source(source_code: str, file_path: str = "<input>") -> list[Finding]:
-    """
-    Scan Python source code for cost leaks using AST analysis.
-
-    Args:
-        source_code: Python code to scan
-        file_path: Path to the file (for reporting)
-
-    Returns:
-        List of Finding objects
-    """
-    findings: list[Finding] = []
-
+    """Scan Python source code for cost leaks. Returns [] for code that doesn't parse."""
     try:
         tree = ast.parse(source_code)
     except SyntaxError:
-        return findings
+        return []
 
-    scanner = _CostLeakScanner(source_code, file_path)
+    scanner = _CostLeakScanner(source_code, file_path, tree)
     scanner.visit(tree)
-    return scanner.findings
+    return sorted(scanner.findings, key=lambda f: (f.line_number, f.rule_id))
 
 
 def scan_path(target_path: str) -> list[Finding]:
-    """
-    Recursively scan Python files in a directory, skipping common exclusions.
-
-    Args:
-        target_path: Directory or file path to scan
-
-    Returns:
-        List of Finding objects from all files
-    """
+    """Scan a file or directory tree (see iter_python_files for what is included)."""
     findings: list[Finding] = []
-    target = Path(target_path)
-
-    if target.is_file() and target.suffix == ".py":
+    for file_path in iter_python_files(target_path):
         try:
-            with open(target, "r", encoding="utf-8", errors="replace") as f:
-                source_code = f.read()
-            findings.extend(scan_source(source_code, str(target)))
-        except Exception:
-            # Skip files that cannot be read
-            pass
-    elif target.is_dir():
-        skip_dirs = {".venv", "venv", "__pycache__", ".git", "node_modules", "tests", "test"}
-        for root, dirs, files in os.walk(target):
-            dirs[:] = [d for d in dirs if d not in skip_dirs]
-            for file in files:
-                if file.endswith(".py"):
-                    # Skip test files in directory scan (unless explicitly passed)
-                    if file.startswith("test_") or file.endswith("_test.py"):
-                        continue
-                    file_path = Path(root) / file
-                    try:
-                        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-                            source_code = f.read()
-                        findings.extend(scan_source(source_code, str(file_path)))
-                    except Exception:
-                        # Skip files that cannot be read; continue scanning other files
-                        pass
-
+            source_code = file_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue  # unreadable file; keep scanning the rest
+        findings.extend(scan_source(source_code, str(file_path)))
     return findings
 
 
 class _CostLeakScanner(ast.NodeVisitor):
-    """AST visitor implementing 5 cost leak detection rules."""
+    """AST visitor implementing the 5 cost leak detection rules."""
 
-    def __init__(self, source_code: str, file_path: str):
-        self.source_code = source_code
+    def __init__(self, source_code: str, file_path: str, tree: ast.Module):
         self.file_path = file_path
         self.findings: list[Finding] = []
         self.lines = source_code.splitlines()
         self.current_function: str | None = None
-        self.variable_values: dict[str, str] = {}  # Track string variable assignments
+        self._cl005_lines: set[int] = set()
+
+        # Module-level string constants, used to resolve model names and prompt lengths.
+        self.variable_values: dict[str, str] = {}
+        for stmt in tree.body:
+            if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Constant) \
+                    and isinstance(stmt.value.value, str):
+                for target in stmt.targets:
+                    if isinstance(target, ast.Name):
+                        self.variable_values[target.id] = stmt.value.value
+
+        # String statements (docstrings, string "comments") are ignored by CL005.
+        self._docstring_ids = {
+            id(n.value) for n in ast.walk(tree)
+            if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
+            and isinstance(n.value.value, str)
+        }
+
+        # Functions in this module that (transitively) make an LLM call, so that a loop
+        # calling e.g. `classify_ticket()` is recognised as an LLM loop.
+        self.local_llm_functions: set[str] = set()
+        funcs = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        changed = True
+        while changed:
+            changed = False
+            for func in funcs:
+                if func.name not in self.local_llm_functions and any(
+                    isinstance(n, ast.Call) and self._is_llm_call(n) for n in _walk_shallow(func)
+                ):
+                    self.local_llm_functions.add(func.name)
+                    changed = True
+
+    # ------------------------------------------------------------------ visitors
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_function(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_function(node)
+
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        old_func = self.current_function
+        self.current_function = node.name
+        self._check_flagship_model_in_function(node)
+        self.generic_visit(node)
+        self.current_function = old_func
 
     def visit_While(self, node: ast.While) -> None:
-        """Check for CL001: Unbounded loops."""
-        # Check if loop condition is constantly true or lacks a guard
-        is_infinite = self._is_infinite_loop(node.test)
-        has_guard = self._has_turn_guard(node)
+        self._check_unbounded_loop(node)
+        self.generic_visit(node)
 
-        if is_infinite and not has_guard:
-            has_llm_call = self._has_llm_invocation(node)
-            if has_llm_call and not self._has_break_guard(node):
-                snippet = self._get_snippet(node)
-                self.findings.append(
-                    Finding(
-                        rule_id="CL001",
-                        title="Unbounded Agent / Tool Retry Loop",
-                        severity="high",
-                        file_path=self.file_path,
-                        line_number=node.lineno,
-                        end_line_number=node.end_lineno or node.lineno,
-                        function_name=self._get_function_name(),
-                        snippet=snippet,
-                        explanation="Loop lacks a maximum turn/retry guard. This can cause runaway loops with exponential cost growth.",
-                        recommended_fix="Add a counter-based guard: `max_turns = 5` with break on iteration limit.",
-                        estimated_monthly_waste_usd=0.0,
-                        estimated_monthly_savings_usd=0.0,
-                    )
-                )
+    def visit_For(self, node: ast.For) -> None:
+        self._check_unbounded_loop(node)
+        self.generic_visit(node)
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self._check_unbounded_loop(node)
         self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> None:
-        """Check for CL002 (system= kwarg) and CL003: Missing max_tokens."""
-        # Check for CL002: system= keyword argument with dynamic content
         for keyword in node.keywords:
-            if keyword.arg == "system" and self._has_dynamic_prefix(keyword.value):
-                snippet = self._get_snippet(node)
-                self.findings.append(
-                    Finding(
-                        rule_id="CL002",
-                        title="Broken Prompt Cache Prefix",
-                        severity="high",
-                        file_path=self.file_path,
-                        line_number=node.lineno,
-                        end_line_number=node.end_lineno or node.lineno,
-                        function_name=self._get_function_name(),
-                        snippet=snippet,
-                        explanation="System prompt (system= kwarg) contains dynamic content in first 250 chars.",
-                        recommended_fix="Move dynamic content to end or user message.",
-                        estimated_monthly_waste_usd=0.0,
-                        estimated_monthly_savings_usd=0.0,
-                    )
+            if keyword.arg in SYSTEM_KWARGS:
+                self._check_prompt_prefix(
+                    keyword.value, node,
+                    f"System prompt ({keyword.arg}= argument) has dynamic content in its first "
+                    f"{PREFIX_WINDOW} characters, so the prompt cache prefix changes on every call.",
                 )
-        
-        # Check for CL003: Missing max_tokens
-        if self._is_llm_completion_call(node):
-            if not self._has_max_tokens_kwarg(node):
-                snippet = self._get_snippet(node)
-                self.findings.append(
-                    Finding(
-                        rule_id="CL003",
-                        title="Missing Output Token Limit",
-                        severity="medium",
-                        file_path=self.file_path,
-                        line_number=node.lineno,
-                        end_line_number=node.end_lineno or node.lineno,
-                        function_name=self._get_function_name(),
-                        snippet=snippet,
-                        explanation="LLM call lacks max_tokens constraint. Uncapped output can exceed budget.",
-                        recommended_fix="Add max_tokens parameter: `max_tokens=250`",
-                        estimated_monthly_waste_usd=0.0,
-                        estimated_monthly_savings_usd=0.0,
-                    )
-                )
-        self.generic_visit(node)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        """Check for CL004: Over-provisioned model in simple helpers."""
-        old_func = self.current_function
-        self.current_function = node.name
-        self._check_flagship_model_in_function(node)
+        if self._is_llm_completion_call(node) and not self._has_max_tokens_kwarg(node):
+            self._add(
+                "CL003", "Missing Output Token Limit", "medium", node,
+                explanation="LLM call lacks max_tokens constraint. Uncapped output can exceed budget.",
+                fix="Add max_tokens parameter: `max_tokens=250`",
+            )
         self.generic_visit(node)
-        self.current_function = old_func
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        """Check for CL004: Over-provisioned model in simple helpers."""
-        old_func = self.current_function
-        self.current_function = node.name
-        self._check_flagship_model_in_function(node)
-        self.generic_visit(node)
-        self.current_function = old_func
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        """Check for CL002: Broken prompt cache prefix (system prompts only)."""
         for target in node.targets:
             if isinstance(target, ast.Name):
-                target_name = target.id
-                # Only flag variables with "system" in the name or typical system prompt names
-                if any(x in target_name.lower() for x in ("system", "instruction")) or \
-                   "system" in target_name.lower():
-                    if self._has_dynamic_prefix(node.value):
-                        snippet = self._get_snippet(node)
-                        self.findings.append(
-                            Finding(
-                                rule_id="CL002",
-                                title="Broken Prompt Cache Prefix",
-                                severity="high",
-                                file_path=self.file_path,
-                                line_number=node.lineno,
-                                end_line_number=node.end_lineno or node.lineno,
-                                function_name=self._get_function_name(),
-                                snippet=snippet,
-                                explanation="System prompt contains dynamic content in first 250 chars, invalidating prefix cache.",
-                                recommended_fix="Move dynamic content to end or user message; keep static prefix first.",
-                                estimated_monthly_waste_usd=0.0,
-                                estimated_monthly_savings_usd=0.0,
-                            )
-                        )
+                self._check_system_assignment(target.id, node.value, node)
+        self.generic_visit(node)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if isinstance(node.target, ast.Name) and node.value is not None:
+            self._check_system_assignment(node.target.id, node.value, node)
         self.generic_visit(node)
 
     def visit_Dict(self, node: ast.Dict) -> None:
-        """Check for CL002 in dict literals with role:system."""
-        for key, value in zip(node.keys, node.values):
-            if isinstance(key, ast.Constant) and key.value == "role":
-                if isinstance(value, ast.Constant) and value.value == "system":
-                    # Find the adjacent "content" key
-                    try:
-                        idx = node.keys.index(key)
-                        if idx + 1 < len(node.keys):
-                            next_key = node.keys[idx + 1]
-                            next_val = node.values[idx + 1]
-                            if (
-                                isinstance(next_key, ast.Constant)
-                                and next_key.value == "content"
-                            ):
-                                if self._has_dynamic_prefix(next_val):
-                                    snippet = self._get_snippet(node)
-                                    self.findings.append(
-                                        Finding(
-                                            rule_id="CL002",
-                                            title="Broken Prompt Cache Prefix",
-                                            severity="high",
-                                            file_path=self.file_path,
-                                            line_number=node.lineno,
-                                            end_line_number=node.end_lineno or node.lineno,
-                                            function_name=self._get_function_name(),
-                                            snippet=snippet,
-                                            explanation="System message dict has dynamic content in first 250 chars.",
-                                            recommended_fix="Move dynamic content to end or user message.",
-                                            estimated_monthly_waste_usd=0.0,
-                                            estimated_monthly_savings_usd=0.0,
-                                        )
-                                    )
-                    except ValueError:
-                        pass
+        entries = {
+            k.value: v for k, v in zip(node.keys, node.values)
+            if isinstance(k, ast.Constant) and isinstance(k.value, str)
+        }
+        role = entries.get("role")
+        content = entries.get("content")
+        if isinstance(role, ast.Constant) and role.value in ("system", "developer") and content is not None:
+            self._check_prompt_prefix(
+                content, node,
+                f"System message has dynamic content in its first {PREFIX_WINDOW} characters, "
+                "so the prompt cache prefix changes on every call.",
+            )
         self.generic_visit(node)
 
-    # Helper methods
-
-    def _is_infinite_loop(self, test_node: ast.expr) -> bool:
-        """Check if loop test is constantly True."""
-        return isinstance(test_node, ast.Constant) and test_node.value is True
-
-    def _has_turn_guard(self, node: ast.While) -> bool:
-        """Check if loop body has max_turns/max_steps/max_retries check."""
-        for child in ast.walk(node):
-            if isinstance(child, ast.Compare):
-                for comparator in child.comparators:
-                    if isinstance(comparator, ast.Name):
-                        if any(
-                            x in comparator.id.lower()
-                            for x in ("max_turn", "max_step", "max_retri", "iteration")
-                        ):
-                            return True
-        return False
-
-    def _has_llm_invocation(self, node: ast.While) -> bool:
-        """Check if loop contains actual LLM/agent/tool API invocations.
-        
-        Flags:
-        1. Attribute calls on known LLM/agent/tool objects (client.create(), agent.run(), etc.)
-        2. User-defined functions likely to call LLMs (classify_*, process_*, fetch_*, generate_*, etc.)
-        
-        Does NOT flag:
-        - Utility/helper functions (n_tokens_for_img, count_tokens, max, min, len, etc.)
-        - Standard library functions
-        - Built-in methods
-        """
-        for child in ast.walk(node):
-            if isinstance(child, ast.Call):
-                # Check for attribute calls: client.create(), session.send_and_wait(), etc.
-                if isinstance(child.func, ast.Attribute):
-                    if self._is_llm_invocation(child):
-                        return True
-                    # Also check if the object is a known LLM/agent/tool instance
-                    # e.g., client.X(), agent.X(), runner.X(), mcp.X()
-                    obj_name = self._get_object_name(child.func)
-                    if obj_name in ("client", "agent", "runner", "mcp", "session", "copilot"):
-                        return True
-                
-                # Check for Name-based calls (e.g., classify_ticket(), process_item())
-                # Only flag functions likely to call LLMs
-                elif isinstance(child.func, ast.Name):
-                    func_name = child.func.id.lower()
-                    
-                    # Exclude obvious utility/builtin functions
-                    utility_funcs = {
-                        # Math/computation
-                        "max", "min", "sum", "len", "abs", "round", "divmod",
-                        # String utilities
-                        "str", "format", "join", "split", "replace", "strip",
-                        # Type/attribute access
-                        "type", "isinstance", "hasattr", "getattr", "setattr", "id",
-                        # Collection operations
-                        "enumerate", "zip", "map", "filter", "sorted", "reversed",
-                        # Tokens/encoding (utility functions, not LLM calls)
-                        "n_tokens", "count_tokens", "encode", "decode",
-                        # Image utilities
-                        "open", "save", "resize", "crop", "scale",
-                        # I/O
-                        "open", "read", "write", "close",
-                        # Exceptions
-                        "exception", "error", "raise",
-                        # Control flow
-                        "range", "list", "dict", "set", "tuple",
-                    }
-                    
-                    # If it's a known utility function, skip it
-                    if func_name in utility_funcs:
-                        continue
-                    
-                    # If function name suggests LLM/AI operation, flag it
-                    llm_patterns = {
-                        "classify", "process", "fetch", "generate", "invoke",
-                        "run", "execute", "complete", "chat", "ask", "analyze",
-                        "predict", "infer", "prompt", "query"
-                    }
-                    for pattern in llm_patterns:
-                        if pattern in func_name:
-                            return True
-        return False
-
-    def _get_object_name(self, attr_node: ast.Attribute) -> str:
-        """Extract the base object name from an attribute access chain.
-        
-        E.g., client.messages.create() -> 'client'
-        """
-        node = attr_node.value
-        while isinstance(node, ast.Attribute):
-            node = node.value
-        if isinstance(node, ast.Name):
-            return node.id
-        return ""
-
-    def _has_break_guard(self, node: ast.While) -> bool:
-        """Check if loop has a guarded break statement."""
-        for child in node.body:
-            if isinstance(child, ast.If):
-                for sub_child in ast.walk(child):
-                    if isinstance(sub_child, ast.Break):
-                        return True
-        return False
-
-    def _is_llm_invocation(self, node: ast.Call) -> bool:
-        """Check if call is an actual LLM/agent/tool API method.
-        
-        Looks for specific LLM API patterns like:
-        - client.messages.create()
-        - client.completions.create()
-        - agent.run()
-        - runner.invoke()
-        - mcp.*() 
-        - etc.
-        
-        Returns False for utility functions like n_tokens_for_img, count_tokens, max, etc.
-        """
-        if isinstance(node.func, ast.Attribute):
-            method = node.func.attr.lower()
-            # Only LLM/tool-specific methods
-            llm_methods = {
-                "create", "invoke", "send", "generate", "run_tool", "execute",
-                "run", "stream", "complete", "chat", "ask", "call_tool",
-                "execute_tool", "generate_content", "send_and_wait"
-            }
-            if method not in llm_methods:
-                return False
-            
-            # Exclude utility functions that happen to have these method names
-            # (e.g., max.create() is unlikely but we're being safe)
-            full_name = self._get_full_attribute_name(node.func)
-            excluded_patterns = {
-                "n_tokens", "count_tokens", "max", "min", "len", "str",
-                "format", "split", "join", "replace", "strip"
-            }
-            for pattern in excluded_patterns:
-                if pattern in full_name.lower():
-                    return False
-            
-            return True
-        return False
-
-    def _is_llm_completion_call(self, node: ast.Call) -> bool:
-        """Check if call is a standard LLM completion method."""
-        if isinstance(node.func, ast.Attribute):
-            full_name = self._get_full_attribute_name(node.func)
-            return any(
-                x in full_name
-                for x in (
-                    "completions.create",
-                    "messages.create",
-                    "responses.create",
-                    "generate_content",
-                )
+    def visit_Constant(self, node: ast.Constant) -> None:
+        """CL005: browser-automation MCP server referenced in config/launch code."""
+        value = node.value
+        if not isinstance(value, str) or id(node) in self._docstring_ids:
+            return
+        lowered = value.lower()
+        if (
+            len(value) <= 120
+            and not any(c.isspace() for c in value)
+            and "mcp" in lowered
+            and any(tok in lowered for tok in BROWSER_MCP_TOKENS)
+            and node.lineno not in self._cl005_lines
+        ):
+            self._cl005_lines.add(node.lineno)
+            self._add(
+                "CL005", "Stateful Browser MCP Server", "low", node,
+                explanation=(
+                    f"Browser-automation MCP server '{value}' is configured. Browser MCP tools send "
+                    "large page snapshots on every step; if the agent only reads pages, a plain "
+                    "HTTP fetch tool uses far fewer tokens."
+                ),
+                fix="If pages are only read (no clicks/forms/JS), use an HTTP fetch tool (httpx/urllib) instead.",
             )
-        return False
 
-    def _get_full_attribute_name(self, node: ast.expr) -> str:
-        """Reconstruct full attribute chain."""
-        if isinstance(node, ast.Attribute):
-            return self._get_full_attribute_name(node.value) + "." + node.attr
-        elif isinstance(node, ast.Name):
-            return node.id
-        return ""
+    # ------------------------------------------------------------------ CL001
 
-    def _has_max_tokens_kwarg(self, node: ast.Call) -> bool:
-        """Check for max_tokens, max_output_tokens, max_completion_tokens, or config= parameter.
-        
-        Returns True if:
-        - **kwargs unpacking is used (assume dynamic supply)
-        - max_tokens/max_output_tokens/max_completion_tokens explicitly present
-        - config= parameter is passed (GenerateContentConfig, etc. that may contain limits)
-        
-        Supports Google GenAI and OpenAI SDKs.
-        """
-        # If any keyword uses **kwargs unpacking (keyword.arg is None), 
-        # assume max_tokens could be supplied dynamically
-        if any(keyword.arg is None for keyword in node.keywords):
-            return True
-        
-        for keyword in node.keywords:
-            if not keyword.arg:
-                continue
-            
-            # Check for direct max_tokens parameters
-            if any(
-                x in keyword.arg.lower()
-                for x in ("max_token", "max_output", "max_completion")
-            ):
-                return True
-            
-            # Check for config= parameter (e.g., GenerateContentConfig, RequestConfig)
-            # If config is a variable or object constructor, assume it could contain limits
-            if keyword.arg.lower() == "config":
-                # config=SomeConfig(...) or config=variable is assumed to have limits
-                return True
-        
-        return False
-
-    def _check_flagship_model_in_function(
-        self, func_node: ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> None:
-        """Check CL004: Over-provisioned flagship model in simple function."""
-        flagship_models = ["opus", "fable", "o1", "o3", "gpt-5-pro", "gpt-4.5"]
-        is_lightweight = (
-            self._is_lightweight_function(func_node)
-            or self._is_lightweight_task(func_node.name)
+    def _check_unbounded_loop(self, node: ast.While | ast.For | ast.AsyncFor) -> None:
+        if not self._loop_is_unbounded(node):
+            return
+        if not any(isinstance(n, ast.Call) and self._is_llm_call(n) for n in _walk_shallow(node)):
+            return
+        self._add(
+            "CL001", "Unbounded Agent / Tool Retry Loop", "high", node,
+            explanation="Loop lacks a maximum turn/retry guard. This can cause runaway loops with exponential cost growth.",
+            fix="Add a counter-based guard: `max_turns = 5` with break on iteration limit.",
         )
 
-        if is_lightweight:
-            # Build a local variable map for string assignments in this function
-            local_vars = {}
-            for node in ast.walk(func_node):
-                if isinstance(node, ast.Assign):
-                    for target in node.targets:
-                        if isinstance(target, ast.Name) and isinstance(node.value, ast.Constant):
-                            if isinstance(node.value.value, str):
-                                local_vars[target.id] = node.value.value
+    def _loop_is_unbounded(self, node: ast.While | ast.For | ast.AsyncFor) -> bool:
+        if isinstance(node, ast.While):
+            test = node.test
+            if isinstance(test, ast.Constant):
+                if not test.value:
+                    return False  # while False / while 0: never runs
+            elif any(isinstance(n, ast.Compare) for n in ast.walk(test)):
+                return False  # while attempts < max_turns: bounded by its condition
+            elif any(isinstance(n, (ast.Call, ast.NamedExpr, ast.Await)) for n in ast.walk(test)):
+                return False  # while queue.get(): / while (chunk := read()): the test can change
+            else:
+                # while not done: / while self.running: is bounded if the body updates the flag
+                test_names = {_full_name(n) for n in ast.walk(test) if isinstance(n, (ast.Name, ast.Attribute))}
+                if test_names & self._assigned_names(node.body):
+                    return False
+        else:
+            if not self._is_infinite_iterator(node.iter):
+                return False  # for x in items / range(n): bounded
+        return not self._has_exit(node.body) and not self._has_turn_guard(node)
 
-            # Only check actual model= keyword arguments in function calls, not docstrings
-            for node in ast.walk(func_node):
-                if isinstance(node, ast.Call):
-                    # Look for model= keyword argument
-                    for keyword in node.keywords:
-                        if not keyword.arg:  # Skip **kwargs unpacking
-                            continue
-                        if keyword.arg.lower() == "model":
-                            model_value = None
-                            report_node = keyword.value
-                            
-                            # Check if the value is a string constant
-                            if isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, str):
-                                model_value = keyword.value.value
-                            # Check if value is a variable (resolve from local map)
-                            elif isinstance(keyword.value, ast.Name):
-                                model_value = local_vars.get(keyword.value.id)
-                            
-                            if model_value and any(model in model_value.lower() for model in flagship_models):
-                                snippet = self._get_snippet(report_node)
-                                self.findings.append(
-                                    Finding(
-                                        rule_id="CL004",
-                                        title="Over-Provisioned Flagship Model in Lightweight Function",
-                                        severity="medium",
-                                        file_path=self.file_path,
-                                        line_number=report_node.lineno,
-                                        end_line_number=report_node.end_lineno or report_node.lineno,
-                                        function_name=func_node.name,
-                                        snippet=snippet,
-                                        explanation=f"Function '{func_node.name}' is lightweight but uses expensive model '{model_value}'.",
-                                        recommended_fix="Use lightweight model: claude-haiku-4.5 or gpt-4o-mini",
-                                        estimated_monthly_waste_usd=0.0,
-                                        estimated_monthly_savings_usd=0.0,
-                                    )
-                                )
+    @staticmethod
+    def _is_infinite_iterator(node: ast.expr) -> bool:
+        if not isinstance(node, ast.Call):
+            return False
+        name = _full_name(node.func)
+        if name in ("count", "itertools.count", "cycle", "itertools.cycle", "repeat", "itertools.repeat"):
+            return not (name.endswith("repeat") and len(node.args) >= 2)  # repeat(x, n) is bounded
+        return name == "iter" and len(node.args) == 2  # iter(callable, sentinel)
 
-    def _is_lightweight_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-        """Check if function is short (<= 35 lines)."""
-        return (node.end_lineno or node.lineno) - node.lineno <= 35
+    @staticmethod
+    def _assigned_names(body: list[ast.stmt]) -> set[str]:
+        names: set[str] = set()
+        for stmt in body:
+            for n in ast.walk(stmt):
+                targets: list[ast.expr] = []
+                if isinstance(n, ast.Assign):
+                    targets = n.targets
+                elif isinstance(n, (ast.AugAssign, ast.AnnAssign)):
+                    targets = [n.target]
+                elif isinstance(n, ast.NamedExpr):
+                    targets = [n.target]
+                for t in targets:
+                    for sub in ast.walk(t):
+                        if isinstance(sub, (ast.Name, ast.Attribute)):
+                            names.add(_full_name(sub))
+        return names
 
-    def _is_lightweight_task(self, func_name: str) -> bool:
-        """Check if function name suggests lightweight task."""
-        lightweight_tasks = [
-            "classify",
-            "route",
-            "tag",
-            "triage",
-            "extract",
-            "summarize",
-            "parse",
-            "check",
-            "validate",
-        ]
-        return any(task in func_name.lower() for task in lightweight_tasks)
-
-    def _has_dynamic_prefix(self, node: ast.expr) -> bool:
-        """Check if value has genuinely dynamic content in first 250 chars (not ALL_CAPS constants)."""
-        if isinstance(node, ast.JoinedStr):
-            # Check f-string content for genuinely dynamic runtime values
-            has_dynamic = False
-            for child in ast.walk(node):
-                if isinstance(child, ast.FormattedValue):
-                    # Ignore ALL_CAPS constants (module constants)
-                    if isinstance(child.value, ast.Name):
-                        var_name = child.value.id
-                        # Skip ALL_CAPS constants (they don't change per request)
-                        if var_name.isupper():
-                            continue
-                        # Flag lowercase runtime variables
-                        if any(
-                            x in var_name.lower()
-                            for x in (
-                                "user_id",
-                                "session_id",
-                                "request_id",
-                                "timestamp",
-                            )
-                        ):
-                            has_dynamic = True
-                            break
-                    # Flag dynamic function calls
-                    elif isinstance(child.value, ast.Call):
-                        if isinstance(child.value.func, ast.Name):
-                            func_name = child.value.func.id.lower()
-                            if any(
-                                x in func_name
-                                for x in (
-                                    "datetime",
-                                    "time",
-                                    "uuid",
-                                    "random",
-                                    "now",
-                                    "today",
-                                )
-                            ):
-                                has_dynamic = True
-                                break
-                        elif isinstance(child.value.func, ast.Attribute):
-                            attr_name = child.value.func.attr.lower()
-                            if any(
-                                x in attr_name
-                                for x in (
-                                    "datetime",
-                                    "time",
-                                    "uuid",
-                                    "random",
-                                    "now",
-                                    "today",
-                                )
-                            ):
-                                has_dynamic = True
-                                break
-            return has_dynamic
-        
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr in ("format", "join"):
+    @staticmethod
+    def _has_exit(body: list[ast.stmt]) -> bool:
+        """True if the loop body can leave the loop: break, return, raise, or sys.exit()."""
+        stack: list[tuple[ast.AST, bool]] = [(stmt, False) for stmt in body]
+        while stack:
+            node, in_nested_loop = stack.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            if isinstance(node, ast.Break) and not in_nested_loop:
                 return True
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            return True  # String concatenation
+            if isinstance(node, (ast.Return, ast.Raise)):
+                return True
+            if isinstance(node, ast.Call) and _full_name(node.func) in ("sys.exit", "exit", "quit", "os._exit"):
+                return True
+            nested = in_nested_loop or isinstance(node, (ast.For, ast.AsyncFor, ast.While))
+            stack.extend((child, nested) for child in ast.iter_child_nodes(node))
         return False
 
-    def _get_snippet(self, node: ast.AST) -> str:
-        """Extract source code snippet for a node."""
-        start = max(0, node.lineno - 1)
-        end = min(len(self.lines), (node.end_lineno or node.lineno))
-        snippet = "\n".join(self.lines[start:end])
-        return snippet[:200] if len(snippet) > 200 else snippet
+    @staticmethod
+    def _has_turn_guard(node: ast.AST) -> bool:
+        """A comparison against a max_turns-style name on either side."""
+        for child in ast.walk(node):
+            if isinstance(child, ast.Compare):
+                for operand in [child.left, *child.comparators]:
+                    if isinstance(operand, (ast.Name, ast.Attribute)):
+                        name = _full_name(operand).lower()
+                        if any(h in name for h in TURN_GUARD_HINTS):
+                            return True
+        return False
 
-    def _get_function_name(self) -> str | None:
-        """Get the name of the enclosing function, if any."""
-        return self.current_function
+    def _is_llm_call(self, node: ast.Call) -> bool:
+        func = node.func
+        if isinstance(func, ast.Attribute):
+            full = _full_name(func)
+            if any(endpoint in full for endpoint in LLM_ENDPOINTS):
+                return True
+            if func.attr in ALWAYS_LLM_METHODS:
+                return True
+            if _base_name(func) in ("self", "cls") and func.attr in self.local_llm_functions:
+                return True
+            if func.attr.lower() in GENERIC_LLM_METHODS:
+                chain_tokens = _tokens(full.rsplit(".", 1)[0]) if "." in full else set()
+                if chain_tokens & NON_LLM_TOKENS:
+                    return False
+                return bool(chain_tokens & LLM_OBJECT_TOKENS)
+            return False
+        if isinstance(func, ast.Name):
+            if func.id in self.local_llm_functions:
+                return True
+            if func.id.lower() in UTILITY_FUNCS:
+                return False
+            return bool(_tokens(func.id) & LLM_NAME_TOKENS)
+        return False
+
+    # ------------------------------------------------------------------ CL002
+
+    def _check_system_assignment(self, name: str, value: ast.expr, node: ast.AST) -> None:
+        lowered = name.lower()
+        if "system" in lowered or "instruction" in lowered:
+            self._check_prompt_prefix(
+                value, node,
+                f"System prompt has dynamic content in its first {PREFIX_WINDOW} characters, "
+                "invalidating the prompt cache prefix on every call.",
+            )
+
+    def _check_prompt_prefix(self, value: ast.expr, node: ast.AST, explanation: str) -> None:
+        offset = self._dynamic_offset(value)
+        if offset is not None and offset < PREFIX_WINDOW:
+            self._add(
+                "CL002", "Broken Prompt Cache Prefix", "high", node,
+                explanation=explanation,
+                fix="Move dynamic content (times, IDs) to the end of the prompt or into the user message; keep the prefix static.",
+            )
+
+    def _dynamic_offset(self, node: ast.expr) -> int | None:
+        """Character offset of the first dynamic content in a string expression, or None."""
+        if isinstance(node, ast.Constant):
+            return None
+        if isinstance(node, ast.JoinedStr):
+            offset = 0
+            for part in node.values:
+                if isinstance(part, ast.Constant):
+                    offset += len(str(part.value))
+                elif isinstance(part, ast.FormattedValue):
+                    if self._is_dynamic_expr(part.value):
+                        return offset
+                    offset += self._static_len(part.value)
+            return None
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left = self._dynamic_offset(node.left)
+            if left is not None:
+                return left
+            right = self._dynamic_offset(node.right)
+            return None if right is None else self._static_len(node.left) + right
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+            if not self._is_dynamic_expr(node.right):
+                return None
+            return self._placeholder_offset(node.left, "%")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr == "format":
+                args = [*node.args, *(k.value for k in node.keywords)]
+                if not any(self._is_dynamic_expr(a) for a in args):
+                    return None
+                return self._placeholder_offset(node.func.value, "{")
+            if node.func.attr == "join":
+                return 0 if any(self._is_dynamic_expr(a) for a in node.args) else None
+        return 0 if self._is_dynamic_expr(node) else None
+
+    @staticmethod
+    def _placeholder_offset(template: ast.expr, marker: str) -> int:
+        if isinstance(template, ast.Constant) and isinstance(template.value, str):
+            return max(template.value.find(marker), 0)
+        return 0
+
+    def _static_len(self, node: ast.expr) -> int:
+        """Length of a static string expression when known (unknown counts as 0)."""
+        if isinstance(node, ast.Constant):
+            return len(str(node.value))
+        if isinstance(node, ast.Name):
+            return len(self.variable_values.get(node.id, ""))
+        if isinstance(node, ast.JoinedStr):
+            return sum(
+                len(str(p.value)) if isinstance(p, ast.Constant) else self._static_len(p.value)
+                for p in node.values
+                if isinstance(p, (ast.Constant, ast.FormattedValue))
+            )
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return self._static_len(node.left) + self._static_len(node.right)
+        return 0
+
+    @staticmethod
+    def _name_is_dynamic(name: str) -> bool:
+        if name.isupper():
+            return False  # ALL_CAPS module constant
+        toks = _tokens(name)
+        return any(hint <= toks for hint in DYNAMIC_NAME_HINTS)
+
+    def _is_dynamic_expr(self, node: ast.AST | None) -> bool:
+        """True if the expression's value changes per request (times, IDs, randomness)."""
+        if node is None or isinstance(node, ast.Constant):
+            return False
+        if isinstance(node, ast.Name):
+            return self._name_is_dynamic(node.id)
+        if isinstance(node, ast.Attribute):
+            if _base_name(node).isupper():
+                return False  # CONFIG.value
+            return self._name_is_dynamic(node.attr) or self._is_dynamic_expr(node.value)
+        if isinstance(node, ast.Call):
+            func_name = node.func.attr if isinstance(node.func, ast.Attribute) else _full_name(node.func)
+            if _tokens(func_name) & DYNAMIC_CALL_TOKENS:
+                return True
+            if isinstance(node.func, ast.Attribute) and self._is_dynamic_expr(node.func.value):
+                return True  # datetime.now().isoformat()
+            return any(self._is_dynamic_expr(a) for a in [*node.args, *(k.value for k in node.keywords)])
+        if isinstance(node, ast.Subscript):
+            key = node.slice
+            if isinstance(key, ast.Constant) and isinstance(key.value, str) and self._name_is_dynamic(key.value):
+                return True
+            return self._is_dynamic_expr(node.value)
+        if isinstance(node, ast.JoinedStr):
+            return any(self._is_dynamic_expr(p.value) for p in node.values if isinstance(p, ast.FormattedValue))
+        if isinstance(node, ast.FormattedValue):
+            return self._is_dynamic_expr(node.value)
+        if isinstance(node, ast.BinOp):
+            return self._is_dynamic_expr(node.left) or self._is_dynamic_expr(node.right)
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            return any(self._is_dynamic_expr(e) for e in node.elts)
+        if isinstance(node, ast.Dict):
+            return any(self._is_dynamic_expr(v) for v in node.values)
+        if isinstance(node, ast.IfExp):
+            return self._is_dynamic_expr(node.body) or self._is_dynamic_expr(node.orelse)
+        return False
+
+    # ------------------------------------------------------------------ CL003
+
+    @staticmethod
+    def _is_llm_completion_call(node: ast.Call) -> bool:
+        if isinstance(node.func, ast.Attribute):
+            full = _full_name(node.func)
+            return any(endpoint in full for endpoint in LLM_ENDPOINTS)
+        return False
+
+    @staticmethod
+    def _has_max_tokens_kwarg(node: ast.Call) -> bool:
+        """True if an output limit is (or may be) supplied.
+
+        Covers max_tokens / max_output_tokens / max_completion_tokens, a config= object
+        (e.g. Google GenerateContentConfig), and **kwargs unpacking.
+        """
+        for keyword in node.keywords:
+            if keyword.arg is None:
+                return True  # **kwargs may carry the limit
+            arg = keyword.arg.lower()
+            if any(x in arg for x in ("max_token", "max_output", "max_completion")):
+                return True
+            if arg == "config":
+                return True
+        return False
+
+    # ------------------------------------------------------------------ CL004
+
+    def _check_flagship_model_in_function(self, func: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        body_nodes = list(_walk_shallow(func))
+        llm_calls = sum(1 for n in body_nodes if isinstance(n, ast.Call) and self._is_llm_call(n))
+        has_loop = any(isinstance(n, (ast.For, ast.AsyncFor, ast.While)) for n in body_nodes)
+        length = (func.end_lineno or func.lineno) - func.lineno
+        name_hint = any(hint in func.name.lower() for hint in LIGHTWEIGHT_NAME_HINTS)
+        if not (name_hint or (length <= LIGHTWEIGHT_MAX_LINES and llm_calls == 1 and not has_loop)):
+            return
+
+        local_vars = dict(self.variable_values)
+        for n in body_nodes:
+            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str):
+                for target in n.targets:
+                    if isinstance(target, ast.Name):
+                        local_vars[target.id] = n.value.value
+
+        for n in body_nodes:
+            if not isinstance(n, ast.Call):
+                continue
+            for keyword in n.keywords:
+                if keyword.arg is None or keyword.arg.lower() != "model":
+                    continue
+                value = keyword.value
+                model = None
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    model = value.value
+                elif isinstance(value, ast.Name):
+                    model = local_vars.get(value.id)
+                if model and any(p.search(model.lower()) for p in FLAGSHIP_MODEL_PATTERNS):
+                    self._add(
+                        "CL004", "Over-Provisioned Flagship Model in Lightweight Function", "medium", value,
+                        function_name=func.name,
+                        explanation=f"Function '{func.name}' is lightweight but uses expensive model '{model}'.",
+                        fix="Use lightweight model: claude-haiku-4.5 or gpt-4o-mini",
+                        metadata={"model": model},
+                    )
+
+    # ------------------------------------------------------------------ helpers
+
+    def _add(
+        self,
+        rule_id: str,
+        title: str,
+        severity: str,
+        node: ast.AST,
+        *,
+        explanation: str,
+        fix: str,
+        function_name: str | None = None,
+        metadata: dict[str, str] | None = None,
+    ) -> None:
+        self.findings.append(
+            Finding(
+                rule_id=rule_id,
+                title=title,
+                severity=severity,
+                file_path=self.file_path,
+                line_number=node.lineno,
+                end_line_number=node.end_lineno or node.lineno,
+                function_name=function_name or self.current_function,
+                snippet=self._get_snippet(node),
+                explanation=explanation,
+                recommended_fix=fix,
+                metadata=metadata or {},
+            )
+        )
+
+    def _get_snippet(self, node: ast.AST) -> str:
+        start = max(0, node.lineno - 1)
+        end = min(len(self.lines), node.end_lineno or node.lineno)
+        snippet = "\n".join(self.lines[start:end])
+        return snippet[:200]

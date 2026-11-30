@@ -135,21 +135,25 @@ def render_metrics_cards(findings: list[Finding], cost_summary: CostSummary):
     
     with col1:
         st.metric("Leaks Found", len(findings), delta=None)
-    
+
     with col2:
-        st.metric("Current Spend/mo", format_currency(cost_summary.estimated_current_monthly_usd), delta=None)
-    
+        st.metric("Estimated Waste/mo", format_currency(cost_summary.estimated_monthly_waste_usd), delta=None)
+
     with col3:
-        st.metric("Optimized/mo", format_currency(cost_summary.estimated_optimized_monthly_usd), delta=None)
-    
-    with col4:
-        savings_pct = cost_summary.savings_percentage
         st.metric(
-            "Savings Potential",
-            format_currency(cost_summary.estimated_monthly_savings_usd),
-            delta=f"{savings_pct:.1f}%",
-            delta_color="inverse"
+            "Recoverable/mo",
+            format_currency(cost_summary.estimated_monthly_recoverable_usd),
+            delta=f"{cost_summary.recoverable_percentage:.1f}% of waste",
+            delta_color="off",
         )
+
+    with col4:
+        st.metric("Remaining After Fixes/mo", format_currency(cost_summary.estimated_monthly_residual_usd), delta=None)
+
+    st.caption(
+        f"Illustrative estimate at {cost_summary.runs_per_month:,} runs/month using generic token prices — "
+        "not your actual bill. See docs/COST_MODEL.md."
+    )
 
 
 def render_findings_list(findings: list[Finding]):

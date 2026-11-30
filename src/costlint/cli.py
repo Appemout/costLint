@@ -2,40 +2,53 @@
 
 import argparse
 import asyncio
-import json
-import os
 import sys
 from pathlib import Path
 
-from .scanner import scan_path
-from .estimator import estimate_costs
-from .patcher import generate_patch
+from .estimator import DEFAULT_ASSUMPTIONS, estimate_costs, load_assumptions
 from .models import ScanReport
+from .patcher import generate_patch
+from .scanner import iter_python_files, scan_path
+
+ILLUSTRATIVE_NOTE = "Illustrative estimate based on generic token prices; see docs/COST_MODEL.md."
+TABLE_WIDTH = 100
 
 
-def main():
-    """Main CLI entry point."""
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be >= 1")
+    return number
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="costlint",
         description="CostLint — Pre-merge AI token cost & loop safety linter",
     )
-
     subparsers = parser.add_subparsers(dest="command", help="Command to run")
 
-    # Scan subcommand
-    scan_parser = subparsers.add_parser(
-        "scan", help="Scan Python files for cost leaks"
-    )
+    scan_parser = subparsers.add_parser("scan", help="Scan Python files for cost leaks")
     scan_parser.add_argument(
         "target_paths",
-        nargs="+",
+        nargs="*",
         help="Python file(s) or directory/directories to scan",
     )
     scan_parser.add_argument(
+        "--files-from",
+        metavar="FILE",
+        help="Read paths to scan from FILE (NUL- or newline-separated; '-' for stdin)",
+    )
+    scan_parser.add_argument(
         "--runs",
-        type=int,
+        type=_positive_int,
         default=25_000,
         help="Estimated runs per month (default: 25000)",
+    )
+    scan_parser.add_argument(
+        "--pricing",
+        metavar="JSON",
+        help="JSON file overriding cost-model assumptions (see docs/COST_MODEL.md)",
     )
     scan_parser.add_argument(
         "--no-ai",
@@ -45,7 +58,7 @@ def main():
     scan_parser.add_argument(
         "--model",
         type=str,
-        help="Copilot model to use for patching (default: lightweight tier)",
+        help="Copilot model to use for patching (default: claude-haiku-4.5 or $COSTLINT_MODEL)",
     )
     scan_parser.add_argument(
         "--out",
@@ -58,48 +71,76 @@ def main():
         action="store_true",
         help="Exit with code 1 if any high-severity findings exist",
     )
+    return parser
 
-    args = parser.parse_args()
+
+def main(argv: list[str] | None = None):
+    """Main CLI entry point."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
 
     if not args.command:
         parser.print_help()
         sys.exit(0)
 
     if args.command == "scan":
+        if not args.target_paths and not args.files_from:
+            parser.error("scan: give at least one path or --files-from")
         sys.exit(_handle_scan(args))
+
+
+def _read_files_from(source: str) -> list[str]:
+    data = sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8")
+    separator = "\0" if "\0" in data else "\n"
+    return [p.strip("\r\n") for p in data.split(separator) if p.strip()]
 
 
 def _handle_scan(args) -> int:
     """Handle the scan command."""
-    target_paths = [Path(p) for p in args.target_paths]
+    raw_paths = list(args.target_paths or [])
+    if getattr(args, "files_from", None):
+        try:
+            raw_paths += _read_files_from(args.files_from)
+        except OSError as e:
+            print(f"Error: cannot read --files-from: {e}", file=sys.stderr)
+            return 1
+    if not raw_paths:
+        print("No paths to scan.")
+    target_paths = [Path(p) for p in raw_paths]
 
-    # Verify all paths exist
     for target_path in target_paths:
         if not target_path.exists():
             print(f"Error: Path does not exist: {target_path}", file=sys.stderr)
             return 1
 
-    # Create output directory
+    assumptions = DEFAULT_ASSUMPTIONS
+    if getattr(args, "pricing", None):
+        try:
+            assumptions = load_assumptions(args.pricing)
+        except (OSError, ValueError) as e:
+            print(f"Error: invalid --pricing file: {e}", file=sys.stderr)
+            return 1
+
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"Scanning: {', '.join(str(p) for p in target_paths)}")
+    if len(target_paths) <= 5:
+        print(f"Scanning: {', '.join(str(p) for p in target_paths)}")
+    else:
+        print(f"Scanning: {len(target_paths)} paths")
     print(f"Estimated runs/month: {args.runs:,}")
     print()
 
-    # Determine scan root for relative path calculation
-    # If scanning a single directory, use that; otherwise use current directory
+    # Display paths are relative to the scanned directory (single dir) or the CWD.
     if len(target_paths) == 1 and target_paths[0].is_dir():
         scan_root = target_paths[0]
     else:
         scan_root = Path.cwd()
 
-    # Scan all paths and aggregate findings
     all_findings = []
     for target_path in target_paths:
-        findings = scan_path(str(target_path))
-        all_findings.extend(findings)
-    
+        all_findings.extend(scan_path(str(target_path)))
+
     print(f"Found {len(all_findings)} cost leak findings")
 
     # Group by the real on-disk path *before* file_path is rewritten for display,
@@ -108,30 +149,21 @@ def _handle_scan(args) -> int:
     for finding in all_findings:
         findings_by_source.setdefault(finding.file_path, []).append(finding)
 
-    # Compute relative file paths for findings
     for finding in all_findings:
         try:
-            rel_path = Path(finding.file_path).relative_to(scan_root)
-            finding.file_path = str(rel_path)
+            finding.file_path = Path(finding.file_path).resolve().relative_to(scan_root.resolve()).as_posix()
         except ValueError:
-            # Path not relative to scan_root, use as-is
-            pass
+            pass  # outside scan_root: keep as given
 
-    # Estimate costs
-    findings, cost_summary = estimate_costs(all_findings, runs_per_month=args.runs)
+    findings, cost_summary = estimate_costs(all_findings, runs_per_month=args.runs, assumptions=assumptions)
 
-    # Generate patches if requested
     patches = []
     if not args.no_ai and findings:
         print("Generating AI refactored patches...")
         patches = asyncio.run(_generate_patches_async(findings_by_source, args.model))
         print(f"Generated {len(patches)} patches")
 
-    # Build report
-    scanned_files = sum(
-        1 if p.is_file() else _count_py_files(p)
-        for p in target_paths
-    )
+    scanned_files = len({p.resolve() for t in target_paths for p in iter_python_files(t)})
     report = ScanReport(
         scanned_files=scanned_files,
         findings=findings,
@@ -139,13 +171,9 @@ def _handle_scan(args) -> int:
         patches=patches,
     )
 
-    # Print summary table
     _print_summary_table(report)
+    _write_report_files(report, out_dir)
 
-    # Write report files
-    _write_report_files(report, out_dir, target_paths)
-
-    # Check fail-on-high
     if args.fail_on_high:
         high_findings = [f for f in findings if f.severity == "high"]
         if high_findings:
@@ -193,21 +221,11 @@ def _patch_output_stem(display_path: str) -> str:
     return "__".join(parts) or "patch"
 
 
-def _count_py_files(target_path: Path) -> int:
-    """Count Python files in directory tree (excluding common exclusions)."""
-    skip_dirs = {".venv", "venv", "__pycache__", ".git", "node_modules"}
-    count = 0
-    for root, dirs, files in os.walk(str(target_path)):
-        dirs[:] = [d for d in dirs if d not in skip_dirs]
-        count += sum(1 for f in files if f.endswith(".py"))
-    return count
-
-
 def _print_summary_table(report: ScanReport):
     """Print a readable summary table to console."""
-    print("=" * 80)
+    print("=" * TABLE_WIDTH)
     print("COSTLINT SCAN RESULTS")
-    print("=" * 80)
+    print("=" * TABLE_WIDTH)
     print()
     print(f"Scanned Files: {report.scanned_files}")
     print(f"Findings: {len(report.findings)}")
@@ -218,65 +236,51 @@ def _print_summary_table(report: ScanReport):
         print()
         return
 
+    file_width = min(max(max(len(f.file_path) for f in report.findings), 15), 40)
     print("COST LEAK FINDINGS:")
-    print("-" * 120)
-    # Determine max file column width based on relative paths
-    max_file_width = max(
-        (len(f.file_path) for f in report.findings),
-        default=10
-    )
-    max_file_width = min(max(max_file_width, 15), 40)  # Between 15 and 40 chars
-    
-    file_header = "File"
-    print(f"{'Rule':<8} {'Severity':<10} {'Line':<6} {file_header:<{max_file_width}} {'Title':<25} {'Waste':<10}")
-    print("-" * 120)
+    print("-" * TABLE_WIDTH)
+    print(f"{'Rule':<7} {'Severity':<8} {'Line':<6} {'File':<{file_width}} {'Title':<28} {'Waste/mo':>10}")
+    print("-" * TABLE_WIDTH)
 
+    badges = {"high": "[HIGH]", "medium": "[MED]", "low": "[LOW]"}
     for f in report.findings:
-        severity_badge = {
-            "high": "[HIGH]",
-            "medium": "[MED]",
-            "low": "[LOW]",
-        }.get(f.severity, "[?]")
-        # Use the relative file path directly
-        file_path = f.file_path
+        file_path = f.file_path if len(f.file_path) <= file_width else "…" + f.file_path[-(file_width - 1):]
         print(
-            f"{f.rule_id:<8} {severity_badge:<8} {f.line_number:<6} "
-            f"{file_path:<{max_file_width}} {f.title[:25]:<25} ${f.estimated_monthly_waste_usd:>8.2f}"
+            f"{f.rule_id:<7} {badges.get(f.severity, '[?]'):<8} {f.line_number:<6} "
+            f"{file_path:<{file_width}} {f.title[:28]:<28} ${f.estimated_monthly_waste_usd:>9.2f}"
         )
 
+    s = report.cost_summary
     print()
-    print("=" * 120)
-    print("COST SUMMARY")
-    print("=" * 120)
-    print(f"Current Monthly Spend:    ${report.cost_summary.estimated_current_monthly_usd:>10.2f}")
-    print(f"Optimized Monthly Spend:  ${report.cost_summary.estimated_optimized_monthly_usd:>10.2f}")
-    print(f"Monthly Savings Potential:${report.cost_summary.estimated_monthly_savings_usd:>10.2f}")
-    print(f"Savings Percentage:        {report.cost_summary.savings_percentage:>9.1f}%")
-    print("=" * 80)
+    print("=" * TABLE_WIDTH)
+    print("ESTIMATED COST OF DETECTED LEAKS (per month)")
+    print("=" * TABLE_WIDTH)
+    print(f"Estimated waste:           ${s.estimated_monthly_waste_usd:>10.2f}")
+    print(f"Recoverable with fixes:    ${s.estimated_monthly_recoverable_usd:>10.2f}  ({s.recoverable_percentage:.1f}%)")
+    print(f"Remaining after fixes:     ${s.estimated_monthly_residual_usd:>10.2f}")
+    print(ILLUSTRATIVE_NOTE)
+    print("=" * TABLE_WIDTH)
 
 
-def _write_report_files(report: ScanReport, out_dir: Path, target_paths: list):
+def _write_report_files(report: ScanReport, out_dir: Path, target_paths: list | None = None):
     """Write report files (JSON, markdown, patches)."""
-    # Write JSON report
-    json_path = out_dir / "report.json"
-    with open(json_path, "w", encoding="utf-8") as f:
+    with open(out_dir / "report.json", "w", encoding="utf-8") as f:
         f.write(report.model_dump_json(indent=2))
 
-    # Write PR comment markdown
-    pr_comment_path = out_dir / "pr_comment.md"
-    with open(pr_comment_path, "w", encoding="utf-8") as f:
+    with open(out_dir / "pr_comment.md", "w", encoding="utf-8") as f:
         f.write(_generate_pr_comment(report))
 
-    # Write patches
     for patch in report.patches:
         stem = _patch_output_stem(patch.file_path)
-        patch_path = out_dir / (stem + ".patch")
-        with open(patch_path, "w", encoding="utf-8") as f:
+        with open(out_dir / (stem + ".patch"), "w", encoding="utf-8") as f:
             f.write(patch.unified_diff)
-
-        patched_path = out_dir / (stem + "_patched.py")
-        with open(patched_path, "w", encoding="utf-8") as f:
+        with open(out_dir / (stem + "_patched.py"), "w", encoding="utf-8") as f:
             f.write(patch.patched_code)
+
+
+def _md_cell(text: str) -> str:
+    """Make text safe for a Markdown table cell."""
+    return str(text).replace("\\", "\\\\").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
 
 
 def _generate_pr_comment(report: ScanReport) -> str:
@@ -284,43 +288,38 @@ def _generate_pr_comment(report: ScanReport) -> str:
     comment = "## CostLint Analysis Results\n\n"
 
     if not report.findings:
-        comment += "✓ No cost leaks detected!\n"
+        comment += f"✓ No cost leaks detected in {report.scanned_files} scanned file(s).\n"
         return comment
 
+    s = report.cost_summary
     comment += f"**Findings:** {len(report.findings)} cost leak(s) detected\n\n"
 
-    # Cost summary
-    comment += "### Cost Impact Summary\n\n"
-    comment += "| Metric | Amount |\n"
-    comment += "|--------|--------|\n"
-    comment += f"| Current Monthly Spend | ${report.cost_summary.estimated_current_monthly_usd:.2f} |\n"
-    comment += f"| Optimized Spend | ${report.cost_summary.estimated_optimized_monthly_usd:.2f} |\n"
-    comment += f"| Monthly Savings | ${report.cost_summary.estimated_monthly_savings_usd:.2f} ({report.cost_summary.savings_percentage:.1f}%) |\n"
-    comment += "\n"
+    comment += "### Estimated Cost of Detected Leaks\n\n"
+    comment += "| Metric | Per month |\n"
+    comment += "|--------|-----------|\n"
+    comment += f"| Estimated waste | ${s.estimated_monthly_waste_usd:,.2f} |\n"
+    comment += f"| Recoverable with fixes | ${s.estimated_monthly_recoverable_usd:,.2f} ({s.recoverable_percentage:.1f}%) |\n"
+    comment += f"| Remaining after fixes | ${s.estimated_monthly_residual_usd:,.2f} |\n"
+    comment += f"\n<sub>{ILLUSTRATIVE_NOTE} Assumes {s.runs_per_month:,} runs/month.</sub>\n\n"
 
-    # Findings table
     comment += "### Detected Issues\n\n"
-    comment += "| File | Rule | Severity | Line | Title | Monthly Waste | Fix |\n"
-    comment += "|------|------|----------|------|-------|---------------|-----|\n"
-
+    comment += "| File | Rule | Severity | Line | Title | Waste/mo | Fix |\n"
+    comment += "|------|------|----------|------|-------|----------|-----|\n"
+    severity_label = {"high": "HIGH", "medium": "MED", "low": "LOW"}
     for f in report.findings:
-        severity_icon = {"high": "HIGH", "medium": "MED", "low": "LOW"}.get(f.severity, "?")
-        # Use relative path for file display
-        file_display = Path(f.file_path).name if f.file_path else "unknown"
-        comment += f"| {file_display} | {f.rule_id} | {severity_icon} | {f.line_number} | {f.title} | ${f.estimated_monthly_waste_usd:.2f} | {f.recommended_fix} |\n"
+        comment += (
+            f"| `{_md_cell(f.file_path)}` | {f.rule_id} | {severity_label.get(f.severity, '?')} | "
+            f"{f.line_number} | {_md_cell(f.title)} | ${f.estimated_monthly_waste_usd:,.2f} | "
+            f"{_md_cell(f.recommended_fix)} |\n"
+        )
 
-    comment += "\n"
-
-    # Recommendations
-    comment += "### Recommendations\n\n"
+    comment += "\n### Recommendations\n\n"
     for f in report.findings:
-        file_display = Path(f.file_path).name if f.file_path else "unknown"
-        comment += f"- **{f.rule_id}** ({file_display}, Line {f.line_number}): {f.explanation}\n"
+        comment += f"- **{f.rule_id}** (`{f.file_path}`, line {f.line_number}): {f.explanation}\n"
         comment += f"  - Fix: {f.recommended_fix}\n"
 
     comment += "\n---\n"
     comment += "*CostLint — Pre-merge AI token cost & loop safety linter*\n"
-
     return comment
 
 

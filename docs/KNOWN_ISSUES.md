@@ -5,44 +5,54 @@ Audit of `main` @ `2ff1af4` (2026-11-29). Baseline: 29/29 tests pass; `costlint 
 Each issue has a stable ID used by [FIX_PLAN.md](FIX_PLAN.md).
 
 **Severity:** P0 = broken for users today · P1 = wrong results / misleading claims · P2 = quality, edge cases · P3 = housekeeping
-**Status key:** ✅ confirmed by running code · 🔍 confirmed by reading code (not executed)
+**Found:** ✅ confirmed by running code · 🔍 confirmed by reading code (not executed)
+
+**Status (2026-11-30):** all issues resolved on branches `fix/p0-breakages` (PR #2) and `fix/phases-2-5`; 117 offline tests. Issues CI-4..6, PAT-6..9 and APP-3 were found while fixing. Live auto-fix verified with a real Copilot login on 2026-11-30. The details below describe the problems as originally found.
 
 ---
 
 ## Summary
 
-| ID | Sev | Area | Issue | Status |
-|----|-----|------|-------|--------|
-| CI-1 | P0 | CI | Workflow runs `python -m copilot` without installing the SDK → job likely fails | 🔍 |
-| CI-2 | P0 | CI | `--fail-on-high` step has `continue-on-error: true` → never blocks a merge | 🔍 |
-| CI-3 | P2 | CI | Scan runs twice; changed-file list breaks on paths with spaces | 🔍 |
-| APP-1 | P0 | UI | Patch error path builds `PatchResult(mode="error")` → `ValidationError` crash | ✅ |
-| APP-2 | P2 | UI | Folder-scan results render twice | 🔍 |
-| CLI-1 | P0 | CLI | Live patching only patches the first file | 🔍 |
-| CLI-2 | P0 | CLI | Live patching opens the *relativised* path → file not found when scanning a directory | 🔍 |
-| CLI-3 | P2 | CLI | "Scanned Files" count includes `tests/` that the scanner skips | 🔍 |
-| CLI-4 | P2 | CLI | PR comment shows only the file basename | 🔍 |
-| CLI-5 | P2 | CLI | Report/patch files written without `encoding="utf-8"` | 🔍 |
-| PAT-1 | P1 | Patcher | Live prompt hardcodes all 4 fixes and the model name `claude-opus-5.5` | 🔍 |
-| PAT-2 | P1 | Patcher | Sends whole file (spec: ≤250 lines around findings) | 🔍 |
-| PAT-3 | P1 | Patcher | No fallback to dry-run comments when AI output still fails `ast.parse` | 🔍 |
-| PAT-4 | P2 | Patcher | Dry-run drops findings that share a line | 🔍 |
-| PAT-5 | P2 | Patcher | `microsoft-copilot-sdk` package name and API not verified | 🔍 |
-| SCN-1 | P1 | Scanner | CL005 has no detector at all | 🔍 |
-| SCN-2 | P1 | Scanner | CL002 flags any `+`, `.format`, `.join` — false positives on constant concatenation | ✅ |
-| SCN-3 | P1 | Scanner | CL002 ignores the "first 250 chars" rule — flags dynamic content anywhere | ✅ |
-| SCN-4 | P1 | Scanner | CL001 only handles `while True` — misses `while not done:` and `for` retry loops | ✅ |
-| SCN-5 | P2 | Scanner | CL001 LLM-call detection uses loose substrings (`run`, `process`, `query`) | 🔍 |
-| SCN-6 | P2 | Scanner | CL001 guard check only finds `max_*` on the right side of a comparison | 🔍 |
-| SCN-7 | P2 | Scanner | CL004 "≤35 lines" makes almost every function "lightweight" | 🔍 |
-| SCN-8 | P2 | Scanner | CL002 dict check only looks at the key immediately after `"role"` | 🔍 |
-| EST-1 | P1 | Estimator | "Current Monthly Spend" is actually total *waste* | 🔍 |
-| EST-2 | P1 | Estimator | CL003 saves only 50% of tokens that are, by definition, all removed by the cap | 🔍 |
-| EST-3 | P1 | Estimator | CL004 applies a 0.97 factor on top of an already-computed price delta | 🔍 |
-| DOC-1 | P1 | Docs | README claims "detect all 5 patterns" and "merge blocking" | 🔍 |
-| DOC-2 | P3 | Docs | README says 18 tests (actual: 29) | ✅ |
-| DOC-3 | P3 | Repo | Inconsistent repo URLs; `pyproject` author is "Copilot" | 🔍 |
-| DOC-4 | P3 | Repo | Six AI-generated status files clutter the root; stray `src/__init__.py` | 🔍 |
+| ID | Sev | Area | Issue | Found | Resolution |
+|----|-----|------|-------|-------|------------|
+| CI-1 | P0 | CI | Workflow runs `python -m copilot` without installing the SDK → job likely fails | 🔍 | ✔ Phase 1 (#2) |
+| CI-2 | P0 | CI | `--fail-on-high` step has `continue-on-error: true` → never blocks a merge | 🔍 | ✔ Phase 1 (#2) |
+| CI-3 | P2 | CI | Scan runs twice; changed-file list breaks on paths with spaces | 🔍 | ✔ Phase 1 (#2) |
+| APP-1 | P0 | UI | Patch error path builds `PatchResult(mode="error")` → `ValidationError` crash | ✅ | ✔ Phase 1 (#2) |
+| APP-2 | P2 | UI | Folder-scan results render twice | 🔍 | ✔ Phase 1 (#2) |
+| CLI-1 | P0 | CLI | Live patching only patches the first file | 🔍 | ✔ Phase 1 (#2) |
+| CLI-2 | P0 | CLI | Live patching opens the *relativised* path → file not found when scanning a directory | 🔍 | ✔ Phase 1 (#2) |
+| CLI-3 | P2 | CLI | "Scanned Files" count includes `tests/` that the scanner skips | 🔍 | ✔ Phase 3 |
+| CLI-4 | P2 | CLI | PR comment shows only the file basename | 🔍 | ✔ Phase 3 |
+| CLI-5 | P2 | CLI | Report/patch files written without `encoding="utf-8"` | 🔍 | ✔ Phase 1 (#2) |
+| PAT-1 | P1 | Patcher | Live prompt hardcodes all 4 fixes and the model name `claude-opus-5.5` | 🔍 | ✔ Phase 4 |
+| PAT-2 | P1 | Patcher | Sends whole file (spec: ≤250 lines around findings) | 🔍 | ✔ Phase 4 |
+| PAT-3 | P1 | Patcher | No fallback to dry-run comments when AI output still fails `ast.parse` | 🔍 | ✔ Phase 4 |
+| PAT-4 | P2 | Patcher | Dry-run drops findings that share a line | 🔍 | ✔ Phase 4 |
+| PAT-5 | P2 | Patcher | `microsoft-copilot-sdk` package name and API not verified | 🔍 | ✔ Phase 4 — verified against SDK 2.0.4 |
+| SCN-1 | P1 | Scanner | CL005 has no detector at all | 🔍 | ✔ Phase 2 — informational (low) rule |
+| SCN-2 | P1 | Scanner | CL002 flags any `+`, `.format`, `.join` — false positives on constant concatenation | ✅ | ✔ Phase 2 |
+| SCN-3 | P1 | Scanner | CL002 ignores the "first 250 chars" rule — flags dynamic content anywhere | ✅ | ✔ Phase 2 |
+| SCN-4 | P1 | Scanner | CL001 only handles `while True` — misses `while not done:` and `for` retry loops | ✅ | ✔ Phase 2 |
+| SCN-5 | P2 | Scanner | CL001 LLM-call detection uses loose substrings (`run`, `process`, `query`) | 🔍 | ✔ Phase 2 |
+| SCN-6 | P2 | Scanner | CL001 guard check only finds `max_*` on the right side of a comparison | 🔍 | ✔ Phase 2 |
+| SCN-7 | P2 | Scanner | CL004 "≤35 lines" makes almost every function "lightweight" | 🔍 | ✔ Phase 2 |
+| SCN-8 | P2 | Scanner | CL002 dict check only looks at the key immediately after `"role"` | 🔍 | ✔ Phase 2 |
+| EST-1 | P1 | Estimator | "Current Monthly Spend" is actually total *waste* | 🔍 | ✔ Phase 3 |
+| EST-2 | P1 | Estimator | CL003 saves only 50% of tokens that are, by definition, all removed by the cap | 🔍 | ✔ Phase 3 |
+| EST-3 | P1 | Estimator | CL004 applies a 0.97 factor on top of an already-computed price delta | 🔍 | ✔ Phase 3 |
+| DOC-1 | P1 | Docs | README claims "detect all 5 patterns" and "merge blocking" | 🔍 | ✔ Phase 5 |
+| DOC-2 | P3 | Docs | README says 18 tests (actual: 29) | ✅ | ✔ Phase 5 |
+| DOC-3 | P3 | Repo | Inconsistent repo URLs; `pyproject` author is "Copilot" | 🔍 | ✔ Phase 5 |
+| CI-4 | P2 | CI | Fork PRs get a read-only token → comment step fails | 🔍 | ✔ Phase 5 — `costlint-comment.yml` (active once on `main`) |
+| CI-5 | P3 | CI | `xargs` can split a huge file list → only the last batch is reported | 🔍 | ✔ Phase 3/5 — `--files-from` |
+| CI-6 | P3 | CI | Actions target deprecated Node 20 (`checkout@v4`, `setup-python@v5`, `github-script@v7`) | ✅ | ✔ Phase 5 — node24 majors |
+| PAT-6 | P1 | Patcher | `session.disconnect()` is async but was never awaited → sessions leak | ✅ | ✔ Phase 4 |
+| PAT-7 | P1 | Patcher | Unified diffs malformed (`--- a.py+++ a.py (patched)@@ …` on one line) → `.patch` files don't apply | ✅ | ✔ Phase 4 |
+| PAT-8 | P2 | Patcher | Empty AI reply passed `ast.parse("")` and was accepted as a valid patch | 🔍 | ✔ Phase 4 |
+| PAT-9 | P1 | Patcher | AI replies lack a final newline and the diff had no `\ No newline at end of file` marker → `git apply` rejects live `.patch` files as corrupt | ✅ found in first live run | ✔ Phase 4 follow-up |
+| APP-3 | P2 | UI | `requirements.txt` didn't install CostLint itself (`src/` layout) → `import costlint` likely fails on Streamlit Cloud | 🔍 | ✔ Phase 5 — `.[ui,ai]` (not verified on Cloud) |
+| DOC-4 | P3 | Repo | Six AI-generated status files clutter the root; stray `src/__init__.py` | 🔍 | ✔ Phase 5 — moved to docs/archive/ |
 
 ---
 
@@ -90,7 +100,7 @@ The folder scan renders metrics and findings inline and also stores `scan_result
 The prompt always asks for all four fixes and names `claude-opus-5.5` explicitly, whatever was actually found. The model may then make changes nobody asked for (for example, inventing a loop bound when there is no CL001 finding). The instructions should be built from the actual findings, with the detected model value.
 
 **PAT-2 — Whole file sent** (P1)
-The spec ([CostLint.md §2.2](../CostLint.md)) says to send at most 250 lines around the findings. The code sends the full file, which costs more and exposes more code.
+The spec ([original spec §2.2](archive/ORIGINAL_SPEC.md)) says to send at most 250 lines around the findings. The code sends the full file, which costs more and exposes more code.
 
 **PAT-3 — No fallback on invalid output** (P1) · [patcher.py:222-236](../src/costlint/patcher.py#L222-L236)
 If the single repair retry still fails `ast.parse`, the result is returned with `syntax_valid=False`. The spec says to fall back to `_generate_dry_run_patch`.
