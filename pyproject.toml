@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "costlint"
-version = "0.2.0"
+version = "0.3.0"
 description = "CostLint — Pre-merge AI token cost & loop safety linter for Python"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -13,7 +13,7 @@ license-files = ["LICENSE"]
 authors = [
     {name = "Madhav"}
 ]
-keywords = ["ai", "cost", "optimization", "copilot", "linting", "safety"]
+keywords = ["ai", "llm", "cost", "tokens", "linter", "static-analysis", "openai", "anthropic", "copilot", "agents"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
@@ -52,7 +52,8 @@ costlint = "costlint.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/Appemout/costLint"
-Documentation = "https://github.com/Appemout/costLint/blob/main/docs/COST_MODEL.md"
+Documentation = "https://github.com/Appemout/costLint#readme"
+Changelog = "https://github.com/Appemout/costLint/blob/main/CHANGELOG.md"
 Repository = "https://github.com/Appemout/costLint.git"
 Issues = "https://github.com/Appemout/costLint/issues"
 

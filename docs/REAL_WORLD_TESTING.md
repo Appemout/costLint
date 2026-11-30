@@ -2,7 +2,7 @@
 
 CostLint's rules are heuristics, so we measured them on real code rather than only on unit tests. This page records how, what we found, what we fixed, and the numbers, including the unflattering ones.
 
-**Date:** 2026-11-30 · **Version:** 0.2.0 + the fixes on branch `fix/real-world-accuracy`
+**Date:** 2026-11-30 · **Version:** 0.3.0 (0.2.0 plus the fixes below)
 
 ## Method
 
@@ -20,7 +20,7 @@ CostLint's rules are heuristics, so we measured them on real code rather than on
 
 | Round | Repos | Python files | Findings | Correct | Precision |
 |-------|------:|------------:|---------:|--------:|----------:|
-| Initial run (0.2.0 as released) | 8 | 2,104 | 35 | 15 | **43%** |
+| Initial run (0.2.0, before these fixes) | 8 | 2,104 | 35 | 15 | **43%** |
 | Blind round 1 | 6 | 5,165 | 15 | 9 | **60%** |
 | Blind round 2 | 5 | 2,638 | 15 | 9 | **60%** |
 | Blind round 3 | 4 | 1,213 | 5 | 3 | **60%** |
@@ -103,7 +103,7 @@ Each item has regression tests in [tests/test_real_world_patterns.py](../tests/t
 ## Reproduce
 
 ```bash
-pip install "git+https://github.com/Appemout/costLint"
+pip install costlint
 git clone --depth 1 https://github.com/yoheinakajima/babyagi
 costlint scan babyagi --no-ai --out ./babyagi-report
 ```
