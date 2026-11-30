@@ -17,6 +17,10 @@ from costlint.patcher import generate_patch
 from costlint.models import Finding, CostSummary, PatchResult
 
 
+# Largest paste accepted by the text box (about 2,500 lines); keeps the public demo responsive.
+MAX_INPUT_CHARS = 100_000
+
+
 def _is_cloud_environment() -> bool:
     """
     Detect if running in a cloud/public environment (Streamlit Community Cloud, etc.).
@@ -274,7 +278,10 @@ def main():
     )
     
     init_session_state()
-    
+
+    # Detect cloud environment (public deployment)
+    is_cloud = _is_cloud_environment()
+
     # Sidebar configuration
     with st.sidebar:
         st.markdown("## ⚙️ CostLint Configuration")
@@ -289,21 +296,30 @@ def main():
             help="Estimated number of LLM API calls per month"
         )
         
-        # Dry-run mode (default: enabled to avoid AI credits)
-        dry_run_mode = st.checkbox(
-            "🔒 Dry-Run Mode (0 AI Credits)",
-            value=True,
-            help="When enabled, generates TODO comments instead of live Copilot SDK refactoring"
-        )
-        
-        # Model selection with available Copilot models
         available_models = ["claude-haiku-4.5", "claude-haiku-5.5", "gpt-6-luna", "auto"]
-        copilot_model = st.selectbox(
-            "Copilot Model",
-            options=available_models,
-            index=0,
-            help="Select lightweight model to conserve credits"
-        )
+        if is_cloud:
+            # Public deployment: never spend the host's AI credits on visitors' requests.
+            dry_run_mode = True
+            copilot_model = available_models[0]
+            st.caption(
+                "🔒 Dry-run only on the public demo (live AI patching is disabled). "
+                "Run CostLint locally for Copilot auto-fixes."
+            )
+        else:
+            # Dry-run mode (default: enabled to avoid AI credits)
+            dry_run_mode = st.checkbox(
+                "🔒 Dry-Run Mode (0 AI Credits)",
+                value=True,
+                help="When enabled, generates TODO comments instead of live Copilot SDK refactoring"
+            )
+
+            # Model selection with available Copilot models
+            copilot_model = st.selectbox(
+                "Copilot Model",
+                options=available_models,
+                index=0,
+                help="Select lightweight model to conserve credits"
+            )
         
         st.markdown("---")
         st.markdown(
@@ -336,9 +352,6 @@ def main():
         "`costlint scan . --no-ai` locally on your machine (100% offline, no data sent)."
     )
     
-    # Detect cloud environment
-    is_cloud = _is_cloud_environment()
-    
     # Main content: cloud environment shows only Paste Code, local shows both tabs
     if is_cloud:
         # Cloud environment: single Paste Code interface
@@ -350,6 +363,7 @@ def main():
             "Python Code",
             value=st.session_state.code_input,
             height=400,
+            max_chars=MAX_INPUT_CHARS,
             key="code_input_area"
         )
         
@@ -376,6 +390,7 @@ def main():
                 "Python Code",
                 value=st.session_state.code_input,
                 height=400,
+                max_chars=MAX_INPUT_CHARS,
                 key="code_input_area"
             )
             
