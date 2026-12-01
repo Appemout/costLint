@@ -34,4 +34,6 @@ Releases are published by [.github/workflows/release.yml](../.github/workflows/r
    - publishes to PyPI.
 4. Check <https://pypi.org/project/costlint/>, then `pip install costlint==X.Y.Z` in a fresh virtualenv.
 
+The release tag also versions the GitHub Action: users pin it with `uses: Appemout/costLint@vX.Y.Z`, so update the version in the README's action example too.
+
 A version number can be uploaded only once. If something is wrong after publishing, release a new patch version.

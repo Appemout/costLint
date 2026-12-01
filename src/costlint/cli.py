@@ -2,9 +2,11 @@
 
 import argparse
 import asyncio
+import subprocess
 import sys
 from pathlib import Path
 
+from . import __version__
 from .estimator import DEFAULT_ASSUMPTIONS, estimate_costs, load_assumptions
 from .models import ScanReport
 from .patcher import generate_patch
@@ -12,6 +14,8 @@ from .scanner import iter_python_files, scan_path
 
 ILLUSTRATIVE_NOTE = "Illustrative estimate based on generic token prices; see docs/COST_MODEL.md."
 TABLE_WIDTH = 100
+# Patches need somewhere to go, so live (AI) mode writes here when --out isn't given.
+DEFAULT_PATCH_DIR = "costlint_out"
 
 
 def _positive_int(value: str) -> int:
@@ -26,6 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="costlint",
         description="CostLint - Pre-merge AI token cost & loop safety linter",
     )
+    parser.add_argument("--version", action="version", version=f"costlint {__version__}")
     subparsers = parser.add_subparsers(dest="command", help="Command to run")
 
     scan_parser = subparsers.add_parser("scan", help="Scan Python files for cost leaks")
@@ -63,14 +68,21 @@ def build_parser() -> argparse.ArgumentParser:
     scan_parser.add_argument(
         "--out",
         type=str,
-        default="./costlint_out",
-        help="Output directory for reports and patches (default: ./costlint_out)",
+        default=None,
+        help=(
+            "Write report.json, pr_comment.md and any patches to this directory. "
+            "Without it, --no-ai scans only print to the terminal; live (AI) scans "
+            f"write patches to ./{DEFAULT_PATCH_DIR}"
+        ),
     )
     scan_parser.add_argument(
         "--fail-on-high",
         action="store_true",
         help="Exit with code 1 if any high-severity findings exist",
     )
+
+    ui_parser = subparsers.add_parser("ui", help='Open the web UI in your browser (needs "costlint[ui]")')
+    ui_parser.add_argument("--port", type=int, default=8501, help="Port to serve the UI on (default: 8501)")
     return parser
 
 
@@ -97,6 +109,24 @@ def main(argv: list[str] | None = None):
         if not args.target_paths and not args.files_from:
             parser.error("scan: give at least one path or --files-from")
         sys.exit(_handle_scan(args))
+    if args.command == "ui":
+        sys.exit(_handle_ui(args))
+
+
+def _handle_ui(args) -> int:
+    """Run the bundled Streamlit app."""
+    try:
+        import streamlit  # noqa: F401
+    except ImportError:
+        print('Error: the UI needs Streamlit. Install it with: pip install "costlint[ui]"', file=sys.stderr)
+        return 1
+    app = Path(__file__).with_name("app.py")
+    cmd = [sys.executable, "-m", "streamlit", "run", str(app), "--server.port", str(args.port)]
+    print(f"Starting CostLint UI on http://localhost:{args.port} (Ctrl+C to stop)")
+    try:
+        return subprocess.call(cmd)
+    except KeyboardInterrupt:
+        return 0
 
 
 def _read_files_from(source: str) -> list[str]:
@@ -130,9 +160,6 @@ def _handle_scan(args) -> int:
         except (OSError, ValueError) as e:
             print(f"Error: invalid --pricing file: {e}", file=sys.stderr)
             return 1
-
-    out_dir = Path(args.out)
-    out_dir.mkdir(parents=True, exist_ok=True)
 
     if len(target_paths) <= 5:
         print(f"Scanning: {', '.join(str(p) for p in target_paths)}")
@@ -182,7 +209,19 @@ def _handle_scan(args) -> int:
     )
 
     _print_summary_table(report)
-    _write_report_files(report, out_dir)
+
+    # Like other linters, only write files when asked (--out), except patches from a
+    # live run, which have nowhere else to go.
+    out = getattr(args, "out", None) or (DEFAULT_PATCH_DIR if patches else None)
+    if out:
+        out_dir = Path(out)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        _write_report_files(report, out_dir)
+        print()
+        print(f"Reports written to: {out_dir}")
+    elif findings:
+        print()
+        print("Tip: add --out DIR to save report.json and pr_comment.md.")
 
     if args.fail_on_high:
         high_findings = [f for f in findings if f.severity == "high"]
@@ -190,9 +229,6 @@ def _handle_scan(args) -> int:
             print()
             print(f"FAIL: {len(high_findings)} high-severity findings detected")
             return 1
-
-    print()
-    print(f"Reports written to: {out_dir}")
     return 0
 
 

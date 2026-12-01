@@ -2,6 +2,9 @@ name: CostLint PR Scan
 
 # Runs on every PR (no paths filter) so the `costlint` check always reports and can be
 # marked as required in branch protection; PRs without Python changes pass immediately.
+#
+# Dogfooding: this runs the repository's own action (action.yml), the same one users get
+# with `uses: Appemout/costLint@vX.Y.Z`.
 on:
   pull_request:
 
@@ -21,87 +24,37 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Python
-        uses: actions/setup-python@v7
+      - name: CostLint
+        id: costlint
+        uses: ./
         with:
-          python-version: '3.12'
+          exclude: '^(tests/|samples/)'  # samples/ holds the deliberately leaky demo
+          fail-on-high: 'false'          # gated below, after the report is uploaded
 
-      # Core install only: the scan runs with --no-ai, so the Copilot SDK is not needed.
-      - name: Install CostLint
-        run: |
-          python -m pip install --upgrade pip
-          pip install .
-
-      - name: Find changed Python files
-        id: changed_files
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          # Added/modified .py files, excluding tests/ and samples/. NUL-separated so
-          # paths with spaces survive.
-          git diff -z --name-only --diff-filter=AM "origin/${BASE_REF}...HEAD" -- '*.py' \
-            | grep -z -v -E '^(tests/|samples/)' > changed_files.txt || true
-          if [ -s changed_files.txt ]; then
-            echo "no_changes=false" >> "$GITHUB_OUTPUT"
-            echo "Changed files:"; tr '\0' '\n' < changed_files.txt
-          else
-            echo "no_changes=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      # Single scan of all changed files: writes the report AND exits 1 on high-severity
-      # findings. continue-on-error lets the comment be posted first; the gate below fails the job.
-      - name: Run CostLint scan
-        id: scan
-        if: steps.changed_files.outputs.no_changes == 'false'
-        continue-on-error: true
-        run: |
-          costlint scan --files-from changed_files.txt --no-ai --fail-on-high --out ./costlint_out
-
+      # Fork PRs can't comment with their read-only token; costlint-comment.yml posts
+      # the comment from this artifact instead.
       - name: Save PR number for the comment workflow
-        if: steps.changed_files.outputs.no_changes == 'false'
+        if: steps.costlint.outputs.findings != '' && steps.costlint.outputs.findings != '0'
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          mkdir -p costlint_out
-          echo "$PR_NUMBER" > costlint_out/pr_number
+          REPORT_DIR: ${{ steps.costlint.outputs.report-dir }}
+        run: echo "$PR_NUMBER" > "$REPORT_DIR/pr_number"
 
       - name: Upload report
-        if: steps.changed_files.outputs.no_changes == 'false'
+        if: steps.costlint.outputs.findings != '' && steps.costlint.outputs.findings != '0'
         uses: actions/upload-artifact@v7
         with:
           name: costlint-report
-          path: costlint_out/
+          path: |
+            ${{ steps.costlint.outputs.report-dir }}/pr_comment.md
+            ${{ steps.costlint.outputs.report-dir }}/report.json
+            ${{ steps.costlint.outputs.report-dir }}/pr_number
           retention-days: 7
 
-      # Same-repo PRs can comment directly. Fork PRs have a read-only token, so
-      # costlint-comment.yml posts their comment from the uploaded artifact.
-      - name: Post results to PR
-        if: >-
-          steps.changed_files.outputs.no_changes == 'false' &&
-          github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/github-script@v9
-        with:
-          script: |
-            const fs = require('fs');
-            const prCommentPath = './costlint_out/pr_comment.md';
-            if (!fs.existsSync(prCommentPath)) {
-              core.warning('CostLint produced no pr_comment.md; skipping PR comment.');
-              return;
-            }
-            await github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: fs.readFileSync(prCommentPath, 'utf8'),
-            });
-
       - name: Fail on high-severity findings
-        if: steps.scan.outcome == 'failure'
+        if: steps.costlint.outputs.high-findings != '' && steps.costlint.outputs.high-findings != '0'
+        env:
+          HIGH: ${{ steps.costlint.outputs.high-findings }}
         run: |
-          echo "::error::CostLint found high-severity cost leaks (see PR comment). Failing the check."
+          echo "::error::CostLint found $HIGH high-severity cost leak(s) (see PR comment). Failing the check."
           exit 1
-
-      - name: Skip if no Python files changed
-        if: steps.changed_files.outputs.no_changes == 'true'
-        run: |
-          echo "No Python files changed (excluding tests/ and samples/)"

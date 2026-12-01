@@ -32,4 +32,4 @@ jobs:
         run: pytest -q
 
       - name: Compile-check Streamlit app
-        run: python -m py_compile app.py
+        run: python -m py_compile app.py src/costlint/app.py

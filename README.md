@@ -8,7 +8,7 @@
 
 - **Static and free.** The scanner uses Python's `ast` module. No code leaves your machine and no AI credits are spent (`--no-ai`).
 - **Ranked by cost.** Each finding gets an illustrative monthly cost estimate, and every assumption can be overridden ([cost model](https://github.com/Appemout/costLint/blob/main/docs/COST_MODEL.md)).
-- **CI-ready.** A GitHub Actions workflow scans only the files a PR changes, posts a comment, and fails the check on high-severity findings.
+- **CI-ready.** A GitHub Action (`uses: Appemout/costLint@v0.3.1`) scans only the files a PR changes, posts a comment, and fails the check on high-severity findings.
 - **Optional auto-fix.** A Copilot SDK patcher proposes a refactor, validates it with `ast.parse()`, and falls back to TODO comments when it can't.
 
 ---
@@ -48,10 +48,14 @@ pip install -e ".[ui,ai,dev]"
 ### Scan (no AI, free)
 
 ```bash
-costlint scan samples/bad_support_agent.py --no-ai
-costlint scan . --no-ai --out ./report
+costlint scan . --no-ai                    # whole project (recursive)
+costlint scan src/ agent.py --no-ai        # specific folders/files
+costlint scan . --no-ai --out ./report     # also save report.json + pr_comment.md
 costlint scan src/ --runs 50000 --pricing pricing.json --no-ai
+costlint --version
 ```
+
+CostLint only scans the paths you give it. Directories are walked recursively, skipping tests, virtualenvs and build output. Like other linters, it prints results to the terminal and doesn't write files into your project unless you pass `--out`.
 
 Output for the bundled leaky sample:
 
@@ -86,7 +90,7 @@ These dollar figures estimate what the **detected leaks** cost at the assumed vo
 | `--pricing JSON` | | Override cost-model assumptions ([format](https://github.com/Appemout/costLint/blob/main/docs/COST_MODEL.md#overriding-assumptions)) |
 | `--no-ai` | off | Scan and report only; don't call Copilot |
 | `--model NAME` | `$COSTLINT_MODEL` or `claude-haiku-4.5` | Model for live patching |
-| `--out DIR` | `./costlint_out` | Where reports and patches are written |
+| `--out DIR` | none | Save `report.json`, `pr_comment.md` and patches here. Without it, `--no-ai` scans only print; live scans put patches in `./costlint_out` |
 | `--fail-on-high` | off | Exit 1 if any high-severity finding exists |
 
 Files written to `--out`:
@@ -118,10 +122,11 @@ Always review the generated patch before applying it.
 ## Streamlit UI
 
 ```bash
-streamlit run app.py
+pip install "costlint[ui]"
+costlint ui                 # opens http://localhost:8501 (--port to change)
 ```
 
-You can paste code (the leaky sample is pre-loaded) or scan a local folder or file. The UI shows each finding and its cost, and lets you preview and download the patch and diff. **Dry-run mode** is on by default and spends no AI credits.
+From a clone, `streamlit run app.py` also works. You can paste code (the leaky sample is pre-loaded) or scan a local folder or file. The UI shows each finding and its cost, and lets you preview and download the patch and diff. **Dry-run mode** is on by default and spends no AI credits.
 
 On public deployments (Streamlit Community Cloud, or `COSTLINT_CLOUD_MODE=1`), folder scanning and live AI patching are turned off, and pasted code is limited to 100,000 characters. Pasted code is processed in memory and not stored. For private code, run the CLI locally instead.
 
@@ -129,27 +134,15 @@ On public deployments (Streamlit Community Cloud, or `COSTLINT_CLOUD_MODE=1`), f
 
 ## GitHub Actions
 
-Two workflows ship in [.github/workflows/](https://github.com/Appemout/costLint/tree/main/.github/workflows):
-
-- **[`costlint.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/costlint.yml)**: on every PR (PRs without Python changes pass immediately), it:
-  - scans the added or modified files, leaving out `tests/` and `samples/`;
-  - posts the report as a PR comment;
-  - **fails the check if there are high-severity findings**.
-
-  To actually block merging, mark the `costlint` check as **required** in your branch protection rules.
-- **[`costlint-comment.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/costlint-comment.yml)**: posts the comment for PRs from forks, whose token is read-only. It runs in the base repo, never executes fork code, and only comments if the PR's head commit matches the commit that was scanned. It takes effect once it's on the default branch.
-
-[`tests.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/tests.yml) runs the test suite on Python 3.10–3.13.
-
-### Use CostLint in your own repository
-
-The `costlint.yml` above installs CostLint from this repository's own checkout. In your repo, add `.github/workflows/costlint.yml`:
+Add CostLint to your repository with the bundled action. In `.github/workflows/costlint.yml`:
 
 ```yaml
 name: CostLint
 on: pull_request
+
 permissions:
   contents: read
+  pull-requests: write   # for the PR comment
 
 jobs:
   costlint:
@@ -157,24 +150,29 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-      - run: pip install "costlint==0.3.0"  # pin the version for reproducible builds
-      - name: Scan changed Python files
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          git diff -z --name-only --diff-filter=AM "origin/${BASE_REF}...HEAD" -- '*.py' > changed_files.txt
-          if [ -s changed_files.txt ]; then
-            costlint scan --files-from changed_files.txt --no-ai --fail-on-high
-          else
-            echo "No Python files changed"
-          fi
+          fetch-depth: 0          # needed to find the PR's changed files
+      - uses: Appemout/costLint@v0.3.1
 ```
 
-The check fails when there are high-severity findings. To post the report as a PR comment, copy the comment steps from this repo's [`costlint.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/costlint.yml) and [`costlint-comment.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/costlint-comment.yml).
+On every PR the action:
+- scans the added or modified `.py` files, skipping test directories;
+- posts the report as a PR comment, and updates that same comment on later pushes;
+- **fails the check if there are high-severity findings**.
+
+To actually block merging, mark the check as **required** in your branch protection rules.
+
+| Input | Default | Description |
+|-------|---------|-------------|
+| `paths` | changed files | Space-separated files/directories to scan instead |
+| `exclude` | `(^|/)tests?/` | Regex of changed paths to skip |
+| `fail-on-high` | `true` | Fail the check on high-severity findings |
+| `comment` | `true` | Post/update the PR comment |
+| `runs-per-month` | `25000` | Volume used for cost estimates |
+| `python-version` | `3.12` | Python used to run CostLint |
+
+Outputs: `findings`, `high-findings`, `report-dir` (contains `report.json` and `pr_comment.md`). Fork PRs get a read-only token, so the comment is skipped with a warning; the check still runs. To comment on fork PRs too, copy [`costlint-comment.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/costlint-comment.yml).
+
+This repository runs the same action on its own PRs ([`costlint.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/costlint.yml)). [`tests.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/tests.yml) runs the test suite on Python 3.10–3.13.
 
 ---
 
@@ -208,8 +206,8 @@ print(patch.unified_diff)
 
 ```bash
 pip install -e ".[dev]"
-pytest -q                 # 201 tests, all offline (the Copilot SDK is faked)
-python -m py_compile app.py
+pytest -q                 # 209 tests, all offline (the Copilot SDK is faked)
+python -m py_compile app.py src/costlint/app.py
 ```
 
 ```
@@ -218,9 +216,11 @@ costLint/
 │   ├── scanner.py      # AST rules CL001–CL005
 │   ├── estimator.py    # cost model + --pricing overrides
 │   ├── patcher.py      # dry-run and Copilot SDK patching
-│   ├── cli.py          # `costlint scan` (also `python -m costlint`)
+│   ├── cli.py          # `costlint scan` / `costlint ui` (also `python -m costlint`)
+│   ├── app.py          # Streamlit UI
 │   └── models.py       # Pydantic v2 schemas
-├── app.py              # Streamlit UI
+├── action.yml          # GitHub Action
+├── app.py              # Streamlit Cloud entry point (runs costlint.app)
 ├── samples/            # leaky and clean example agents
 ├── tests/
 └── docs/
