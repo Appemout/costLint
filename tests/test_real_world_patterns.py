@@ -386,7 +386,7 @@ def test_instructions_and_system_variables_still_checked():
 def test_cl002_fix_moves_dynamic_values_instead_of_deleting():  # live run deleted the date
     findings = scan_source('def f():\n    SYSTEM_PROMPT = f"Now: {datetime.now()}. You are a researcher."\n', "a.py")
     prompt = patcher.build_prompt("x = 1\n", findings)
-    assert "END of the system prompt" in prompt and "Never delete" in prompt
+    assert "into the user message (preferred)" in prompt and "Never delete" in prompt
 
 
 def test_bot_id_in_module_level_agent_instructions_is_not_flagged():  # agno (blind test)

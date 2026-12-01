@@ -3,6 +3,7 @@
 import ast
 import os
 import re
+import string
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -676,12 +677,40 @@ class _CostLeakScanner(ast.NodeVisitor):
                 args = [*node.args, *(k.value for k in node.keywords)]
                 if not any(self._is_dynamic_expr(a) for a in args):
                     return None
-                return self._placeholder_offset(node.func.value, "{")
+                return self._format_dynamic_offset(node)
             if node.func.attr == "join":
                 return 0 if any(self._is_dynamic_expr(a) for a in node.args) else None
         if isinstance(node, ast.Call) and _full_name(node.func).rsplit(".", 1)[-1][:1].isupper():
             return None  # SystemPromptPart(text, timestamp=...): an object, not a prompt string
         return 0 if self._is_dynamic_expr(node) else None
+
+    def _format_dynamic_offset(self, node: ast.Call) -> int | None:
+        """Offset of the first str.format() field that receives a dynamic argument."""
+        template = node.func.value
+        if not (isinstance(template, ast.Constant) and isinstance(template.value, str))                 or any(k.arg is None for k in node.keywords):
+            return self._placeholder_offset(template, "{")
+        try:
+            parsed = list(string.Formatter().parse(template.value))
+        except ValueError:
+            return self._placeholder_offset(template, "{")
+        keywords = {k.arg: k.value for k in node.keywords}
+        offset, auto = 0, 0
+        for literal, field, _, _ in parsed:
+            offset += len(literal)
+            if field is None:
+                continue
+            name = re.split(r"[.\[]", field, maxsplit=1)[0]
+            if name == "":
+                arg = node.args[auto] if auto < len(node.args) else None
+                auto += 1
+            elif name.isdigit():
+                arg = node.args[int(name)] if int(name) < len(node.args) else None
+            else:
+                arg = keywords.get(name)
+            if arg is not None and self._is_dynamic_expr(arg):
+                return offset
+            offset += self._static_len(arg) if arg is not None else 0
+        return None
 
     @staticmethod
     def _placeholder_offset(template: ast.expr, marker: str) -> int:

@@ -116,7 +116,7 @@ def test_syntax_repair_retry(fake_copilot):
     fake_copilot["replies"][:] = ["def broken(:\n", FIXED]
     result = run(patcher.generate_patch("agent.py", BAD, findings_for(BAD)))
     assert result.mode == "copilot_sdk" and result.syntax_valid
-    assert "repaired" in result.agent_notes
+    assert "Repaired" in result.agent_notes
     assert "not valid Python" in fake_copilot["prompts"][1]
 
 
@@ -125,7 +125,7 @@ def test_invalid_twice_falls_back_to_dry_run(fake_copilot):  # PAT-3
     findings = findings_for(BAD)
     result = run(patcher.generate_patch("agent.py", BAD, findings))
     assert result.mode == "dry_run" and result.syntax_valid
-    assert "invalid Python twice" in result.agent_notes
+    assert "not valid Python" in result.agent_notes and "after a repair request" in result.agent_notes
     assert result.patched_code.count("# TODO(CostLint") == len(findings)
     assert fake_copilot["disconnected"] == 1
 
@@ -222,3 +222,63 @@ def test_unified_diff_is_well_formed(tmp_path):  # PAT-7
     (tmp_path / "p.patch").write_text(diff)
     check = subprocess.run(["git", "apply", "--check", "--unsafe-paths", "p.patch"], cwd=tmp_path, capture_output=True, text=True)
     assert check.returncode == 0, check.stderr
+
+
+# ---------------------------------------------------------------- runtime safety (E2E finding)
+
+JSON_PROMPT_BAD = '''import datetime
+def build(ticket):
+    system_prompt = """Reply with JSON: {"urgency": "high|low"}.
+Time: {now}""".format(now=datetime.datetime.now())
+    return system_prompt
+'''
+JSON_PROMPT_GOOD = JSON_PROMPT_BAD.replace('{"urgency": "high|low"}', '{{"urgency": "high|low"}}')
+
+
+def test_format_with_unescaped_json_braces_is_a_runtime_problem():
+    problems = patcher._format_call_problems(JSON_PROMPT_BAD, "x = 1\n")
+    assert problems and '"urgency"' in problems[0]
+    assert patcher._format_call_problems(JSON_PROMPT_GOOD, "x = 1\n") == []
+    # sanity: the "bad" code really raises, the "good" one doesn't
+    ns = {}
+    exec(JSON_PROMPT_GOOD, ns)
+    ns["build"]("t")
+    exec(JSON_PROMPT_BAD, ns)
+    with pytest.raises(KeyError):
+        ns["build"]("t")
+
+
+@pytest.mark.parametrize("code, ok", [
+    ('x = "{} and {}".format(a, b)', True),
+    ('x = "{0} {1}".format(a)', False),
+    ('x = "{name}".format(**ctx)', True),       # can't check statically
+    ('x = "{a.b} {c[0]}".format(a=a, c=c)', True),
+    ('x = "{".format(a)', False),                 # invalid template
+])
+def test_format_call_checks(code, ok):
+    assert (patcher._format_call_problems(code, "") == []) is ok
+
+
+def test_format_templates_already_in_the_original_are_not_blamed_on_the_patch():
+    assert patcher._format_call_problems(JSON_PROMPT_BAD, JSON_PROMPT_BAD) == []
+
+
+def test_runtime_broken_fix_is_repaired(fake_copilot):
+    fixed_ok = FIXED
+    fake_copilot["replies"][:] = [JSON_PROMPT_BAD, fixed_ok]
+    result = run(patcher.generate_patch("agent.py", BAD, findings_for(BAD)))
+    assert result.mode == "copilot_sdk" and result.patched_code.strip() == FIXED.strip()
+    assert "would fail at runtime" in fake_copilot["prompts"][1]
+
+
+def test_runtime_broken_twice_falls_back_to_todo(fake_copilot):
+    fake_copilot["replies"][:] = [JSON_PROMPT_BAD, JSON_PROMPT_BAD]
+    result = run(patcher.generate_patch("agent.py", BAD, findings_for(BAD)))
+    assert result.mode == "dry_run" and "would fail at runtime" in result.agent_notes
+
+
+def test_notes_report_findings_left_after_the_patch(fake_copilot):
+    still_leaky = FIXED.replace(", max_tokens=250", "")
+    fake_copilot["replies"][:] = [still_leaky]
+    result = run(patcher.generate_patch("agent.py", BAD, findings_for(BAD)))
+    assert result.mode == "copilot_sdk" and "still detected" in result.agent_notes and "CL003" in result.agent_notes

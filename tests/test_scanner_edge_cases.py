@@ -236,3 +236,25 @@ def test_findings_sorted_by_line():
     )
     lines = [f.line_number for f in scan_source(code)]
     assert lines == sorted(lines)
+
+
+class TestCL002FormatOffsets:  # E2E: live fix moved values to the end of a .format() template
+    def test_escaped_json_braces_do_not_count_as_dynamic_fields(self):
+        static = "x" * 300
+        code = f'system_prompt = """Reply as JSON {{{{"a": 1}}}}. {static} Time: {{now}}""".format(now=datetime.now())'
+        assert cl002(code) == []
+
+    def test_dynamic_field_late_in_template_is_not_flagged(self):
+        code = f'system_prompt = "{"y" * 300} id={{sid}}".format(sid=uuid4())'
+        assert cl002(code) == []
+
+    def test_dynamic_field_early_is_flagged(self):
+        code = 'system_prompt = "Time {now}. " + "".format() if False else "Time {now}. You help.".format(now=datetime.now())'
+        assert len(cl002('system_prompt = "Time {now}. You help.".format(now=datetime.now())')) == 1
+
+    def test_static_field_before_dynamic_one(self):
+        code = 'system_prompt = "{company} at {now}".format(company=COMPANY, now=datetime.now())'
+        assert len(cl002(code)) == 1
+
+    def test_positional_fields(self):
+        assert len(cl002('system_prompt = "{} {}".format(NAME, uuid4())')) == 1
