@@ -28,7 +28,7 @@ jobs:
         id: costlint
         uses: ./
         with:
-          exclude: '^(tests/|samples/)'  # samples/ holds the deliberately leaky demo
+          exclude: '^(tests/|samples/|src/costlint/data/)'  # the deliberately leaky demo agent
           fail-on-high: 'false'          # gated below, after the report is uploaded
 
       # Fork PRs can't comment with their read-only token; costlint-comment.yml posts
