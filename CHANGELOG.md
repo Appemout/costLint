@@ -1,6 +1,15 @@
 # Changelog
 
-## 0.3.1
+## 0.3.2
+
+**Changed**
+- **Terminal-only by default.** `costlint scan .` now only prints results. It never writes files into your project and never sends code to Copilot.
+  - AI auto-fix is opt-in with the new `--fix` flag.
+  - `--out DIR` saves the reports.
+  - Before, a scan without `--no-ai` ran the Copilot patcher and created `./costlint_out/` whenever there were findings.
+  - `--no-ai` still works, but it is now the default, so it does nothing.
+
+## 0.3.1 (GitHub release only; not published to PyPI)
 
 **New**
 - **GitHub Action.** `uses: Appemout/costLint@v0.3.1` scans a PR's changed Python files, posts the report as a PR comment (updating it on later pushes, not adding new ones) and fails the check on high-severity findings. Before, using CostLint in another repo meant copying about 100 lines of workflow YAML.

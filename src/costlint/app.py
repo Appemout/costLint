@@ -354,7 +354,7 @@ def main():
     # Privacy banner
     st.info(
         "🔒 **Privacy Notice:** This is a public demo sandbox. For proprietary company code, run "
-        "`costlint scan . --no-ai` locally on your machine (100% offline, no data sent)."
+        "`costlint scan .` locally on your machine (100% offline, no data sent, no files written)."
     )
     
     # Main content: cloud environment shows only Paste Code, local shows both tabs
@@ -362,7 +362,7 @@ def main():
         # Cloud environment: single Paste Code interface
         st.markdown("**Paste Python Code**")
         st.markdown("*Pre-loaded with `bad_support_agent.py` demo — click **Scan** to see CostLint in action!*")
-        st.markdown("ℹ️ Folder scanning is disabled in the public web sandbox for security. To scan entire local repositories offline, run: `pip install costlint && costlint scan . --no-ai`")
+        st.markdown("ℹ️ Folder scanning is disabled in the public web sandbox for security. To scan entire local repositories offline, run: `pip install costlint && costlint scan .`")
         
         code_input = st.text_area(
             "Python Code",
