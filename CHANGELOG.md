@@ -9,6 +9,14 @@
   - Before, a scan without `--no-ai` ran the Copilot patcher and created `./costlint_out/` whenever there were findings.
   - `--no-ai` still works, but it is now the default, so it does nothing.
 
+**Fixed (found by end-to-end testing with a live Copilot run)**
+- **`--fix` could produce code that crashes.** Copilot rewrote a prompt with `"...{"urgency": ...}... {now}".format(now=...)`. That passes `ast.parse()` but raises `KeyError` when run.
+  - Patches are now also checked for `str.format()` fields with no matching argument. A broken patch is sent back for one repair; if it is still broken, CostLint falls back to TODO comments.
+- **Clearer `--fix` results.**
+  - CL002 fixes prefer moving per-request values into the user message.
+  - The patch notes say how many findings are still detected in the patched file.
+- **CL002 with `str.format()`.** It now measures the position of the first field that receives a dynamic value. Before, it used the first `{`, including escaped `{{ }}` and literal JSON braces.
+
 ## 0.3.1 (GitHub release only; not published to PyPI)
 
 **New**
