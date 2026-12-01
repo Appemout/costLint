@@ -35,6 +35,7 @@ def _scan_args(targets, out_dir):
         target_paths=[str(t) for t in targets],
         runs=25_000,
         no_ai=False,
+        fix=True,
         model=None,
         out=None if out_dir is None else str(out_dir),
         fail_on_high=False,
@@ -193,3 +194,34 @@ def test_bundled_demo_matches_sample():
     bundled = files("costlint").joinpath("data/demo_agent.py").read_text(encoding="utf-8")
     sample = (Path(__file__).parent.parent / "samples" / "bad_support_agent.py").read_text(encoding="utf-8")
     assert bundled == sample
+
+
+# ---------------------------------------------------------------- terminal-only by default
+
+def test_default_scan_writes_nothing_and_never_calls_ai(tmp_path, monkeypatch, fake_patcher, capsys):
+    """`costlint scan .` with no flags: terminal output only, no files, no Copilot."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "agent.py").write_text(LEAKY)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["scan", "."])
+    assert exc.value.code == 0
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["agent.py"]
+    assert fake_patcher == []  # the patcher was never called
+    assert "CL003" in capsys.readouterr().out
+
+
+def test_fix_generates_patches_into_default_dir(tmp_path, monkeypatch, fake_patcher):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "agent.py").write_text(LEAKY)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["scan", "agent.py", "--fix"])
+    assert exc.value.code == 0
+    assert len(fake_patcher) == 1
+    assert list((tmp_path / cli.DEFAULT_PATCH_DIR).glob("*.patch"))
+
+
+def test_fix_and_no_ai_conflict(capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["scan", ".", "--fix", "--no-ai"])
+    assert exc.value.code == 2
+    assert "--fix and --no-ai" in capsys.readouterr().err

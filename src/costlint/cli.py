@@ -56,23 +56,31 @@ def build_parser() -> argparse.ArgumentParser:
         help="JSON file overriding cost-model assumptions (see docs/COST_MODEL.md)",
     )
     scan_parser.add_argument(
+        "--fix",
+        action="store_true",
+        help=(
+            "Generate fixes with the Copilot SDK (sends each affected file to Copilot) and "
+            f"write patches to --out or ./{DEFAULT_PATCH_DIR}. Without it, nothing leaves "
+            "your machine and no files are written"
+        ),
+    )
+    scan_parser.add_argument(
         "--no-ai",
         action="store_true",
-        help="Scan only, no AI refactoring (0 credits, dry-run mode)",
+        help="Scan only, no AI (the default; kept for compatibility)",
     )
     scan_parser.add_argument(
         "--model",
         type=str,
-        help="Copilot model to use for patching (default: claude-haiku-4.5 or $COSTLINT_MODEL)",
+        help="Copilot model for --fix (default: claude-haiku-4.5 or $COSTLINT_MODEL)",
     )
     scan_parser.add_argument(
         "--out",
         type=str,
         default=None,
         help=(
-            "Write report.json, pr_comment.md and any patches to this directory. "
-            "Without it, --no-ai scans only print to the terminal; live (AI) scans "
-            f"write patches to ./{DEFAULT_PATCH_DIR}"
+            "Save report.json and pr_comment.md (and --fix patches) to this directory. "
+            "Without it, results are only printed to the terminal"
         ),
     )
     scan_parser.add_argument(
@@ -108,6 +116,8 @@ def main(argv: list[str] | None = None):
     if args.command == "scan":
         if not args.target_paths and not args.files_from:
             parser.error("scan: give at least one path or --files-from")
+        if args.fix and args.no_ai:
+            parser.error("scan: --fix and --no-ai can't be used together")
         sys.exit(_handle_scan(args))
     if args.command == "ui":
         sys.exit(_handle_ui(args))
@@ -195,8 +205,9 @@ def _handle_scan(args) -> int:
     findings, cost_summary = estimate_costs(all_findings, runs_per_month=args.runs, assumptions=assumptions)
 
     patches = []
-    if not args.no_ai and findings:
-        print("Generating AI refactored patches...")
+    fix = getattr(args, "fix", False) and not getattr(args, "no_ai", False)
+    if fix and findings:
+        print(f"Generating fixes with Copilot (sending {len(findings_by_source)} file(s) to the Copilot SDK)...")
         patches = asyncio.run(_generate_patches_async(findings_by_source, args.model))
         print(f"Generated {len(patches)} patches")
 
@@ -210,8 +221,8 @@ def _handle_scan(args) -> int:
 
     _print_summary_table(report)
 
-    # Like other linters, only write files when asked (--out), except patches from a
-    # live run, which have nowhere else to go.
+    # Like other linters, only write files when asked: --out, or --fix (whose patches
+    # need somewhere to go).
     out = getattr(args, "out", None) or (DEFAULT_PATCH_DIR if patches else None)
     if out:
         out_dir = Path(out)
@@ -221,7 +232,7 @@ def _handle_scan(args) -> int:
         print(f"Reports written to: {out_dir}")
     elif findings:
         print()
-        print("Tip: add --out DIR to save report.json and pr_comment.md.")
+        print("Tip: add --out DIR to save report.json and pr_comment.md, or --fix to generate fixes with Copilot.")
 
     if args.fail_on_high:
         high_findings = [f for f in findings if f.severity == "high"]
