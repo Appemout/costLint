@@ -32,6 +32,10 @@ COMPLETION_METHODS = {
 NON_COMPLETION_PARENTS = {"threads"}
 # Methods that always generate (Gemini).
 COMPLETION_FUNCS = {"generate_content", "generate_content_async"}
+# Gemini chat sessions take their output limit when the chat is created:
+#   new SDK: client.chats.create(model=..., config=GenerateContentConfig(max_output_tokens=...))
+#   old SDK: genai.GenerativeModel(..., generation_config=...).start_chat()
+GEMINI_CHAT_FACTORIES = {"start_chat"}
 # Function-style APIs, e.g. litellm.completion(model=..., messages=...) or a bare
 # `completion(...)` imported from litellm; only counted with a model=/messages= argument.
 COMPLETION_FUNCTIONS = {"completion", "acompletion", "text_completion", "atext_completion"}
@@ -44,6 +48,7 @@ ALWAYS_LLM_METHODS = {"send_and_wait", "generate_content", "call_tool", "run_too
 GENERIC_LLM_METHODS = {
     "create", "acreate", "invoke", "ainvoke", "send", "generate", "run", "arun", "stream",
     "complete", "chat", "ask", "execute", "kickoff", "predict",
+    "send_message", "send_message_stream",  # Gemini chat.send_message (chat.* only, not bot.*)
 }
 LLM_OBJECT_TOKENS = {
     "client", "agent", "agents", "runner", "llm", "llms", "chat", "chain", "openai",
@@ -173,8 +178,11 @@ def _is_completion_endpoint(node: ast.Call) -> bool:
         return False
     parts = _full_name(func).split(".")
     method = parts[-1]
-    if method in COMPLETION_FUNCS:
+    if method in COMPLETION_FUNCS or method in GEMINI_CHAT_FACTORIES:
         return True
+    if len(parts) >= 2 and parts[-2].lower() == "chats" and method in ("create", "acreate"):
+        # google-genai client.chats.create(model=...); other "chats" APIs have no model=.
+        return "model" in kwargs or any(k.arg is None for k in node.keywords)
     if method in COMPLETION_FUNCTIONS:
         return bool(kwargs & {"model", "messages"})
     if len(parts) < 2 or parts[-2].lower() not in COMPLETION_OBJECTS or method not in COMPLETION_METHODS:
@@ -360,7 +368,7 @@ class _CostLeakScanner(ast.NodeVisitor):
             self._add(
                 "CL003", "Missing Output Token Limit", "medium", node,
                 explanation="LLM call has no output token limit. Uncapped output can exceed budget.",
-                fix="Add an output limit sized to the expected reply (e.g. `max_tokens=...`).",
+                fix=self._output_limit_fix(node),
             )
         self.generic_visit(node)
 
@@ -767,8 +775,21 @@ class _CostLeakScanner(ast.NodeVisitor):
     def _capped_by_model_config(self, node: ast.Call) -> bool:
         return (
             self.model_level_output_limit and isinstance(node.func, ast.Attribute)
-            and node.func.attr in COMPLETION_FUNCS
+            and (node.func.attr in COMPLETION_FUNCS or node.func.attr in GEMINI_CHAT_FACTORIES)
         )
+
+    @staticmethod
+    def _output_limit_fix(node: ast.Call) -> str:
+        """SDK-specific wording: Gemini sets the limit through a config object."""
+        if isinstance(node.func, ast.Attribute):
+            parts = _full_name(node.func).split(".")
+            if parts[-1] in GEMINI_CHAT_FACTORIES:
+                return ("Set the output limit on the model: "
+                        "`GenerativeModel(..., generation_config={\"max_output_tokens\": ...})`.")
+            if parts[-1] in COMPLETION_FUNCS or (len(parts) >= 2 and parts[-2].lower() == "chats"):
+                return ("Add an output limit sized to the expected reply: "
+                        "`config=types.GenerateContentConfig(max_output_tokens=...)`.")
+        return "Add an output limit sized to the expected reply (e.g. `max_tokens=...`)."
 
     @staticmethod
     def _has_max_tokens_kwarg(node: ast.Call) -> bool:

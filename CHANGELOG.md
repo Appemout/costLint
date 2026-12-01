@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- CL003 now detects Gemini chat sessions created without an output limit: `client.chats.create(model=...)` with no `config=` (google-genai) and `GenerativeModel(...).start_chat()` with no `generation_config` (legacy SDK). The fix it suggests is Gemini-specific (`GenerateContentConfig(max_output_tokens=...)`). CL001 also counts `chat.send_message()` as an LLM call; `bot.send_message()` is not counted. Found by a user's Gemini chatbot; re-scanning the 33 real-world test repos gives the same 57 findings, so no new false alarms.
+
 ## 0.3.0 (first PyPI release)
 
 Accuracy fixes from scanning 33 public AI-agent repositories (16,308 files). See [docs/REAL_WORLD_TESTING.md](https://github.com/Appemout/costLint/blob/main/docs/REAL_WORLD_TESTING.md).
