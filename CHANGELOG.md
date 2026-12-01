@@ -1,7 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
+**New**
+- **GitHub Action.** `uses: Appemout/costLint@v0.3.1` scans a PR's changed Python files, posts the report as a PR comment (updating it on later pushes, not adding new ones) and fails the check on high-severity findings. Before, using CostLint in another repo meant copying about 100 lines of workflow YAML.
+- **`costlint ui`** opens the web UI from a pip install. The app and its demo now ship inside the package; before, they only existed in a clone of the repo.
+- **`costlint --version`.**
+
+**Changed**
+- **No files are written unless you ask.** `costlint scan --no-ai` used to create `./costlint_out/` in your project on every run. Now, like other linters, it only prints to the terminal; `--out DIR` saves `report.json` and `pr_comment.md`. Live (AI) scans still write their patches, to `./costlint_out` by default.
+
+**Scanner**
 - CL003 now detects Gemini chat sessions created without an output limit: `client.chats.create(model=...)` with no `config=` (google-genai) and `GenerativeModel(...).start_chat()` with no `generation_config` (legacy SDK). The fix it suggests is Gemini-specific (`GenerateContentConfig(max_output_tokens=...)`). CL001 also counts `chat.send_message()` as an LLM call; `bot.send_message()` is not counted. Found by a user's Gemini chatbot; re-scanning the 33 real-world test repos gives the same 57 findings, so no new false alarms.
 
 ## 0.3.0 (first PyPI release)

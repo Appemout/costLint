@@ -36,7 +36,7 @@ def _scan_args(targets, out_dir):
         runs=25_000,
         no_ai=False,
         model=None,
-        out=str(out_dir),
+        out=None if out_dir is None else str(out_dir),
         fail_on_high=False,
     )
 
@@ -106,3 +106,90 @@ def test_package_version_matches_pyproject():
     pyproject = (Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8")
     version = re.search(r'^version = "([^"]+)"', pyproject, re.M).group(1)
     assert costlint.__version__ == version
+
+
+# ---------------------------------------------------------------- 0.3.1 CLI behaviour
+
+LEAKY = 'r = client.chat.completions.create(model="m", messages=[])\n'
+
+
+def test_no_ai_scan_without_out_writes_no_files(tmp_path, monkeypatch, capsys):
+    """Like ruff/eslint: a plain scan prints to the terminal and leaves the project untouched."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "agent.py").write_text(LEAKY)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["scan", "agent.py", "--no-ai"])
+    assert exc.value.code == 0
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["agent.py"]
+    out = capsys.readouterr().out
+    assert "CL003" in out and "Tip: add --out DIR" in out
+
+
+def test_out_writes_reports(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "agent.py").write_text(LEAKY)
+    with pytest.raises(SystemExit):
+        cli.main(["scan", "agent.py", "--no-ai", "--out", "rep"])
+    assert {p.name for p in (tmp_path / "rep").iterdir()} == {"report.json", "pr_comment.md"}
+
+
+def test_fail_on_high_still_writes_reports_before_failing(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "agent.py").write_text("while True:\n    client.run(agent=a, messages=m)\n")
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["scan", "agent.py", "--no-ai", "--fail-on-high", "--out", "rep"])
+    assert exc.value.code == 1 and (tmp_path / "rep" / "pr_comment.md").exists()
+
+
+def test_live_mode_without_out_puts_patches_in_default_dir(tmp_path, monkeypatch, fake_patcher):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "agent.py").write_text(LEAKY)
+    args = _scan_args([tmp_path / "agent.py"], None)
+    assert cli._handle_scan(args) == 0
+    assert list((tmp_path / cli.DEFAULT_PATCH_DIR).glob("*.patch"))
+
+
+def test_version_flag(capsys):
+    import costlint
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--version"])
+    assert exc.value.code == 0
+    assert capsys.readouterr().out.strip() == f"costlint {costlint.__version__}"
+
+
+def test_ui_without_streamlit_explains_how_to_install(monkeypatch, capsys):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "streamlit", None)  # makes `import streamlit` fail
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["ui"])
+    assert exc.value.code == 1
+    assert 'pip install "costlint[ui]"' in capsys.readouterr().err
+
+
+def test_ui_runs_the_bundled_app(monkeypatch):
+    import sys
+    import types
+
+    monkeypatch.setitem(sys.modules, "streamlit", types.ModuleType("streamlit"))
+    calls = []
+    monkeypatch.setattr(cli.subprocess, "call", lambda cmd: calls.append(cmd) or 0)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["ui", "--port", "9000"])
+    assert exc.value.code == 0
+    cmd = calls[0]
+    assert cmd[1:4] == ["-m", "streamlit", "run"] and cmd[-2:] == ["--server.port", "9000"]
+    from pathlib import Path
+
+    assert Path(cmd[4]).name == "app.py" and Path(cmd[4]).exists()
+
+
+def test_bundled_demo_matches_sample():
+    """The UI's pre-loaded demo (package data) must stay identical to samples/bad_support_agent.py."""
+    from importlib.resources import files
+    from pathlib import Path
+
+    bundled = files("costlint").joinpath("data/demo_agent.py").read_text(encoding="utf-8")
+    sample = (Path(__file__).parent.parent / "samples" / "bad_support_agent.py").read_text(encoding="utf-8")
+    assert bundled == sample

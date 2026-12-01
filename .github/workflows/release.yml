@@ -50,6 +50,8 @@ jobs:
           /tmp/smoke/bin/pip install dist/*.whl
           /tmp/smoke/bin/costlint scan samples/bad_support_agent.py --no-ai --out /tmp/smoke-out | tee /tmp/smoke.txt
           grep -q "Found 4 cost leak findings" /tmp/smoke.txt
+          test "$(/tmp/smoke/bin/costlint --version)" = "costlint ${GITHUB_REF_NAME#v}"
+          /tmp/smoke/bin/python -c "from importlib.resources import files; assert files('costlint').joinpath('data/demo_agent.py').is_file()"
 
       - uses: actions/upload-artifact@v7
         with:
