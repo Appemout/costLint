@@ -8,7 +8,7 @@
 
 - **Static, free and quiet.** The scanner uses Python's `ast` module. By default nothing leaves your machine, no AI credits are spent and no files are written: results go to the terminal.
 - **Ranked by cost.** Each finding gets an illustrative monthly cost estimate, and every assumption can be overridden ([cost model](https://github.com/Appemout/costLint/blob/main/docs/COST_MODEL.md)).
-- **CI-ready.** A GitHub Action (`uses: Appemout/costLint@v0.3.2`) scans only the files a PR changes, posts a comment, and fails the check on high-severity findings.
+- **CI-ready.** A GitHub Action (`uses: Appemout/costLint@v0.3.1`) scans only the files a PR changes, posts a comment, and fails the check on high-severity findings.
 - **Optional auto-fix.** A Copilot SDK patcher proposes a refactor, validates it with `ast.parse()`, and falls back to TODO comments when it can't.
 
 ---
@@ -156,7 +156,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0          # needed to find the PR's changed files
-      - uses: Appemout/costLint@v0.3.2
+      - uses: Appemout/costLint@v0.3.1
 ```
 
 On every PR the action:
