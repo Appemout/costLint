@@ -1,23 +1,6 @@
 # Changelog
 
-## 0.3.2
-
-**Changed**
-- **Terminal-only by default.** `costlint scan .` now only prints results. It never writes files into your project and never sends code to Copilot.
-  - AI auto-fix is opt-in with the new `--fix` flag.
-  - `--out DIR` saves the reports.
-  - Before, a scan without `--no-ai` ran the Copilot patcher and created `./costlint_out/` whenever there were findings.
-  - `--no-ai` still works, but it is now the default, so it does nothing.
-
-**Fixed (found by end-to-end testing with a live Copilot run)**
-- **`--fix` could produce code that crashes.** Copilot rewrote a prompt with `"...{"urgency": ...}... {now}".format(now=...)`. That passes `ast.parse()` but raises `KeyError` when run.
-  - Patches are now also checked for `str.format()` fields with no matching argument. A broken patch is sent back for one repair; if it is still broken, CostLint falls back to TODO comments.
-- **Clearer `--fix` results.**
-  - CL002 fixes prefer moving per-request values into the user message.
-  - The patch notes say how many findings are still detected in the patched file.
-- **CL002 with `str.format()`.** It now measures the position of the first field that receives a dynamic value. Before, it used the first `{`, including escaped `{{ }}` and literal JSON braces.
-
-## 0.3.1 (GitHub release only; not published to PyPI)
+## 0.3.1
 
 **New**
 - **GitHub Action.** `uses: Appemout/costLint@v0.3.1` scans a PR's changed Python files, posts the report as a PR comment (updating it on later pushes, not adding new ones) and fails the check on high-severity findings. Before, using CostLint in another repo meant copying about 100 lines of workflow YAML.
@@ -25,10 +8,22 @@
 - **`costlint --version`.**
 
 **Changed**
-- **No files are written unless you ask.** `costlint scan --no-ai` used to create `./costlint_out/` in your project on every run. Now, like other linters, it only prints to the terminal; `--out DIR` saves `report.json` and `pr_comment.md`. Live (AI) scans still write their patches, to `./costlint_out` by default.
+- **Terminal-only by default.** `costlint scan .` only prints results, like other linters. It never writes files into your project and never sends code to Copilot.
+  - Before, every scan created `./costlint_out/` in your project, and scans without `--no-ai` sent code to Copilot.
+  - `--out DIR` saves `report.json` and `pr_comment.md`.
+  - AI auto-fix is opt-in with the new `--fix` flag; patches go to `--out` or `./costlint_out`.
+  - `--no-ai` still works, but it is now the default, so it does nothing.
 
 **Scanner**
 - CL003 now detects Gemini chat sessions created without an output limit: `client.chats.create(model=...)` with no `config=` (google-genai) and `GenerativeModel(...).start_chat()` with no `generation_config` (legacy SDK). The fix it suggests is Gemini-specific (`GenerateContentConfig(max_output_tokens=...)`). CL001 also counts `chat.send_message()` as an LLM call; `bot.send_message()` is not counted. Found by a user's Gemini chatbot; re-scanning the 33 real-world test repos gives the same 57 findings, so no new false alarms.
+- CL002 with `str.format()`: it now measures the position of the first field that receives a dynamic value. Before, it used the first `{`, including escaped `{{ }}` and literal JSON braces.
+
+**Fixed (found by end-to-end testing with a live Copilot run)**
+- **`--fix` could produce code that crashes.** Copilot rewrote a prompt with `"...{"urgency": ...}... {now}".format(now=...)`. That passes `ast.parse()` but raises `KeyError` when run.
+  - Patches are now also checked for `str.format()` fields with no matching argument. A broken patch is sent back for one repair; if it is still broken, CostLint falls back to TODO comments.
+- **Clearer `--fix` results.**
+  - CL002 fixes prefer moving per-request values into the user message.
+  - The patch notes say how many findings are still detected in the patched file.
 
 ## 0.3.0 (first PyPI release)
 
