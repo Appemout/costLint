@@ -466,3 +466,62 @@ model = genai.GenerativeModel("gemini-2.5-flash")
 response = model.generate_content(prompt)
 '''
     assert rules(code) == ["CL003"]
+
+
+# ------------------------------------------------------------------ Gemini chat API (user report)
+
+GEMINI_CHATBOT = '''
+from google import genai
+
+client = genai.Client(api_key=api_key)
+chat = client.chats.create(model="gemini-3.5-flash-lite")
+
+while True:
+    user_input = input("You: ")
+    if user_input.lower() == "exit":
+        break
+    response = chat.send_message(user_input)
+    print("AI:", response.text)
+'''
+
+
+def test_gemini_chat_without_output_limit_is_flagged():  # was a missed leak (user's chatbot)
+    found = scan_source(GEMINI_CHATBOT, "main.py")
+    assert [(f.rule_id, f.line_number) for f in found] == [("CL003", 5)]
+    assert "GenerateContentConfig(max_output_tokens" in found[0].recommended_fix
+
+
+@pytest.mark.parametrize("call", [
+    'client.chats.create(model="m", config=types.GenerateContentConfig(max_output_tokens=512))',
+    'client.chats.create(model="m", config=cfg)',
+    'client.chats.create(**chat_kwargs)',
+    'slack.chats.create(name="general")',  # not Gemini: no model=
+])
+def test_gemini_chat_with_config_or_unrelated_is_not_flagged(call):
+    assert rules(f"chat = {call}\n") == []
+
+
+def test_legacy_gemini_start_chat_needs_model_level_limit():
+    uncapped = 'model = genai.GenerativeModel("gemini-2.5-flash")\nchat = model.start_chat(history=[])\n'
+    capped = ('model = genai.GenerativeModel("gemini-2.5-flash", generation_config={"max_output_tokens": 512})\n'
+              'chat = model.start_chat(history=[])\n')
+    found = scan_source(uncapped, "a.py")
+    assert [f.rule_id for f in found] == ["CL003"] and "generation_config" in found[0].recommended_fix
+    assert rules(capped) == []
+
+
+def test_autonomous_gemini_chat_loop_is_cl001():
+    code = '''
+chat = client.chats.create(model="m", config=cfg)
+while True:
+    reply = chat.send_message(next_task)
+'''
+    assert rules(code) == ["CL001"]
+
+
+def test_bot_send_message_is_not_an_llm_call():  # Telegram/Slack bots
+    code = '''
+while True:
+    bot.send_message(chat_id, "ping")
+'''
+    assert rules(code) == []
