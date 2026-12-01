@@ -9,7 +9,7 @@
 - **Static, free and quiet.** The scanner uses Python's `ast` module. By default nothing leaves your machine, no AI credits are spent and no files are written: results go to the terminal.
 - **Ranked by cost.** Each finding gets an illustrative monthly cost estimate, and every assumption can be overridden ([cost model](https://github.com/Appemout/costLint/blob/main/docs/COST_MODEL.md)).
 - **CI-ready.** A GitHub Action (`uses: Appemout/costLint@v0.3.1`) scans only the files a PR changes, posts a comment, and fails the check on high-severity findings.
-- **Optional auto-fix.** A Copilot SDK patcher proposes a refactor, validates it with `ast.parse()`, and falls back to TODO comments when it can't.
+- **Optional auto-fix.** With `--fix`, a Copilot SDK patcher proposes a refactor and checks that it parses and won't crash on a `str.format()` call. If it can't produce a safe patch, it falls back to TODO comments.
 
 ---
 
@@ -23,7 +23,7 @@
 | **CL004** | 🟡 Medium | A flagship model (`opus`, `fable`, `o1`, `o3`, `gpt-4.5`, `gpt-5-pro`) in a lightweight function: one whose name says classify/route/tag/extract/parse/…, or one that is short (≤15 lines) with a single LLM call and no loops | Use a lightweight model (e.g. `claude-haiku-4.5`, `gpt-4o-mini`) |
 | **CL005** | 🟢 Low | A browser-automation MCP server package or command (e.g. `@playwright/mcp`, `puppeteer-mcp-server`, `@modelcontextprotocol/server-puppeteer`, `chrome-devtools-mcp`), reported once per file. Informational: it can't tell whether the agent only reads pages | If pages are only read, use a plain HTTP fetch tool |
 
-All rules are heuristics. They are tuned to avoid noise, but they will sometimes miss leaks or flag intended code. See [real-world testing](https://github.com/Appemout/costLint/blob/main/docs/REAL_WORLD_TESTING.md) for results on 33 open-source agent repos (16,000+ files): about 60% precision on code it hadn't seen before, with every false alarm found fixed and covered by a regression test.
+All rules are heuristics. They are tuned to avoid noise, but they will sometimes miss leaks or flag intended code. See [real-world testing](https://github.com/Appemout/costLint/blob/main/docs/REAL_WORLD_TESTING.md) for results on 33 open-source agent repos (16,000+ files): about 60% precision on code it hadn't seen before, with every false alarm found fixed and covered by a regression test. CL003 was the most reliable rule (19 of 21 correct); review CL001 and CL002 findings before acting on them.
 
 ---
 
@@ -107,7 +107,7 @@ Files written to `--out`:
 
 ## Live auto-patching (optional)
 
-With `--fix`, CostLint sends each affected file to a [Copilot SDK](https://pypi.org/project/microsoft-copilot-sdk/) session (requires Python 3.11+, `pip install -e ".[ai]"`, a Copilot subscription and `copilot login`):
+With `--fix`, CostLint sends each affected file to a [Copilot SDK](https://pypi.org/project/microsoft-copilot-sdk/) session (requires Python 3.11+, `pip install "costlint[ai]"`, a Copilot subscription and `copilot login`):
 
 ```bash
 costlint scan samples/bad_support_agent.py --fix                 # patches in ./costlint_out
@@ -117,7 +117,8 @@ COSTLINT_MODEL=claude-haiku-5.5 costlint scan src/ --fix --out ./report
 - **Targeted prompt.** The model is told only about the findings in that file, including the line, function and detected model.
 - **Size limit.** Files over 250 lines are not sent; they get TODO comments instead.
 - **No tools.** Every tool or permission request the model makes is refused.
-- **Validated output.** The reply must pass `ast.parse()`. CostLint asks once for a repair. If the reply is still invalid, or the SDK, auth or model is unavailable, you get a dry-run patch with TODO comments and a note explaining why.
+- **Validated output.** The reply must pass `ast.parse()`, and every new `str.format()` call must have an argument for each `{field}`; otherwise it would raise at runtime. CostLint asks once for a repair. If the reply is still invalid, or the SDK, auth or model is unavailable, you get a dry-run patch with TODO comments and a note explaining why.
+- **Re-scanned.** The patch notes say if any findings are still detected in the patched file.
 - **Model fallback.** If the requested model isn't available, CostLint retries once with `model="auto"`.
 
 Always review the generated patch before applying it.
@@ -169,7 +170,7 @@ To actually block merging, mark the check as **required** in your branch protect
 | Input | Default | Description |
 |-------|---------|-------------|
 | `paths` | changed files | Space-separated files/directories to scan instead |
-| `exclude` | `(^|/)tests?/` | Regex of changed paths to skip |
+| `exclude` | `(^\|/)tests?/` | Regex of changed paths to skip |
 | `fail-on-high` | `true` | Fail the check on high-severity findings |
 | `comment` | `true` | Post/update the PR comment |
 | `runs-per-month` | `25000` | Volume used for cost estimates |
