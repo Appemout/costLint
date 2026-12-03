@@ -9,7 +9,7 @@ branding:
 #   - uses: actions/checkout@v7
 #     with:
 #       fetch-depth: 0
-#   - uses: Appemout/costLint@v0.3.1
+#   - uses: Appemout/costLint@v0.4.0
 #
 # Permissions for the PR comment: pull-requests: write (fork PRs get a read-only token;
 # the comment is then skipped with a warning and the check still runs).

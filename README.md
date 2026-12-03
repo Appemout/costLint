@@ -9,7 +9,7 @@
 - **Static, free and quiet.** The scanner uses Python's `ast` module. By default nothing leaves your machine, no AI credits are spent and no files are written: results go to the terminal.
 - **Facts, not guesses.** Each finding shows what CostLint read in the code: the model, the call, the value that breaks the prompt cache, the loop with no limit. There are no dollar estimates, because your traffic and prices aren't in the code ([why](https://github.com/Appemout/costLint/blob/main/docs/COST_MODEL.md)).
 - **Easy to tune.** Silence a false alarm with `# costlint: ignore[CL003]`, or turn rules off and skip paths in `pyproject.toml`.
-- **CI-ready.** A GitHub Action (`uses: Appemout/costLint@v0.3.1`) scans only the files a PR changes, posts a comment, and fails the check on high-severity findings.
+- **CI-ready.** A GitHub Action (`uses: Appemout/costLint@v0.4.0`) scans only the files a PR changes, posts a comment, and fails the check on high-severity findings.
 - **Optional auto-fix.** With `--fix`, a Copilot SDK patcher proposes a refactor and checks that it parses and won't crash on a `str.format()` call. If it can't produce a safe patch, it falls back to TODO comments.
 
 ---
@@ -230,7 +230,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0          # needed to find the PR's changed files
-      - uses: Appemout/costLint@v0.3.1
+      - uses: Appemout/costLint@v0.4.0
 ```
 
 On every PR the action:
