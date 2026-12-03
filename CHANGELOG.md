@@ -19,6 +19,12 @@
 - `costlint.estimator` and `CostSummary` from the Python API.
 - `--runs` and `--pricing` (still accepted with a warning, no effect), the web UI's "Runs / Month" input, and the action's `runs-per-month` input (ignored).
 
+**Security**
+- `SECURITY.md`: how to report a vulnerability privately, and what CostLint does with your code.
+- Every third-party GitHub Action, including the two used by the CostLint action itself, is pinned to a commit SHA.
+- CodeQL code scanning for the Python code and the workflows; Dependabot version updates for pip and GitHub Actions.
+- Workflow checkouts that don't need git credentials no longer keep them (`persist-credentials: false`).
+
 ## 0.3.1
 
 **New**
