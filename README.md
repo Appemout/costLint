@@ -279,3 +279,5 @@ costLint/
 MIT, see [LICENSE](https://github.com/Appemout/costLint/blob/main/LICENSE).
 
 Issues and discussion: [github.com/Appemout/costLint/issues](https://github.com/Appemout/costLint/issues)
+
+Security problems: please report them privately, as described in [SECURITY.md](https://github.com/Appemout/costLint/blob/main/SECURITY.md).

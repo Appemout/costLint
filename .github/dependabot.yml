@@ -1,0 +1,20 @@
+# Weekly update PRs for Python dependencies and GitHub Actions. Actions are pinned to
+# commit SHAs (with the version in a comment); Dependabot updates both together.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      python:
+        patterns: ["*"]
+
+  # Covers .github/workflows/*.yml and the composite action in action.yml.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
