@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased (0.4.0)
+## 0.4.0
 
 **No more guessed dollar amounts.** The monthly "waste" figures were based on assumed traffic (25,000 runs/month for every finding) and assumed token counts, not on your usage. They were removed so that every number CostLint shows can be checked in the code. See [docs/COST_MODEL.md](https://github.com/Appemout/costLint/blob/main/docs/COST_MODEL.md).
+
+**Upgrading from 0.3.x:** the CLI, the action and existing workflows keep working. Code that reads `report.json` or uses the Python API needs updating: `cost_summary`, the per-finding dollar fields and `costlint.estimator` are gone, and findings have a new `facts` dict. Detection is unchanged: the 33 real-world test repos give the same 57 findings.
 
 **New**
 - **Facts on every finding.** Each finding lists what CostLint read in the code: the model, the call, the value that breaks the prompt cache and its position, the loop and how it can exit. Shown in the terminal, the PR comment, the web UI and `report.json` (`facts`).
