@@ -1,64 +1,46 @@
-# CostLint Cost Model
+# Why CostLint shows facts, not dollar estimates
 
-CostLint's dollar figures are **illustrative**. They estimate what each detected leak costs per month under stated assumptions, so findings can be ranked and discussed. They are not a forecast of your bill. Every assumption is in `DEFAULT_ASSUMPTIONS` in [src/costlint/estimator.py](../src/costlint/estimator.py), and you can override any of them (see below).
+Since 0.4.0, CostLint does not put a dollar amount on findings. This page explains why, and what it shows instead.
 
-## What the summary numbers mean
+## What changed
 
-| Field | Meaning |
+Up to 0.3.1, every finding came with a monthly "waste" figure, for example `$162.50/mo` for a missing output limit. That number was:
+
+```
+assumed runs per month × assumed wasted tokens per run × generic price per token
+```
+
+Only the last part came from real data. The prices were close to real list prices, but the rest was assumed for every project:
+- 25,000 runs per month, applied to every finding, whether that code runs ten times a month or ten million;
+- 900 output tokens per uncapped reply, 3,500 tokens per system prompt, 30,000 tokens per runaway loop, 110,000 tokens per browser page;
+- how often loops run away (1% of runs) or the browser is used (10% of runs).
+
+There is no public data that would make these assumptions correct for a given codebase. Overriding them with `--pricing` changed the inputs but not the problem: the token counts and traffic were still guesses. A team that acts on a guessed number can pick the wrong thing to fix, and a tool that shows guessed numbers loses trust.
+
+So 0.4.0 removed them. `--runs` and `--pricing` are still accepted, with a warning, so existing scripts don't break; they have no effect.
+
+## What CostLint shows instead
+
+Each finding lists **facts read from the code**, which anyone can check by opening the file:
+
+| Rule | Facts |
 |---|---|
-| `estimated_monthly_waste_usd` | Sum of the monthly cost attributed to each finding |
-| `estimated_monthly_recoverable_usd` | Part of that waste the recommended fixes remove |
-| `estimated_monthly_residual_usd` | Waste left after fixing (`waste − recoverable`) |
-| `recoverable_percentage` | `recoverable ÷ waste × 100` |
+| CL001 | the loop header (`while True`), the LLM call inside it and its line, how the loop can exit, the turn/retry limit (none) |
+| CL002 | the value that changes on every call (`datetime.now()`), its position in the prompt, and how much fixed text the file shows in that prompt |
+| CL003 | the call (`client.chat.completions.create()`), the model if the file shows it, the output limit (none) |
+| CL004 | the model, and the size of the function that uses it |
+| CL005 | the browser MCP server package |
 
-Before 0.2.0 these were called "Current Monthly Spend", "Optimized Monthly Spend", "Monthly Savings" and "Savings %". Those labels suggested total API spend, which the model never measured. The old JSON keys (`estimated_current_monthly_usd`, `estimated_optimized_monthly_usd`, `estimated_monthly_savings_usd`, `savings_percentage`) are still written to `report.json` as deprecated aliases and will be removed in a later release.
+Token counts are approximate: characters ÷ 4, a common rule of thumb for English text. They are labelled as such.
 
-## Prices
+If the file doesn't show a value, CostLint says so ("set by `cfg.model` (value not in this file)") instead of guessing.
 
-Three generic tiers, USD per 1M tokens:
+## Working out the real cost
 
-| Tier | Input | Output |
-|---|---|---|
-| `flagship` | 4.00 | 20.00 |
-| `standard` | 2.00 | 10.00 |
-| `lightweight` | 0.10 | 0.50 |
+The real cost of a finding needs data CostLint doesn't have: how often that code runs, how many tokens it uses, and what you pay. To get it:
 
-## Per-rule formulas
+1. Find the call in your provider's usage data or your tracing tool (for example by model, or by a request tag you add at that call site).
+2. Check its token counts and request volume.
+3. Multiply by your actual price per token, including any discounts.
 
-`R` = runs per month (`--runs`, default 25,000). `in(n)` / `out(n)` = cost of *n* input/output tokens at the rule's tier.
-
-| Rule | Waste | Recoverable | Defaults at R = 25,000 |
-|---|---|---|---|
-| **CL001** unbounded loop | `R × 1% × (in(30,000) + out(3,000))`: 1% of runs spiral into a long retry loop | `waste × 70%` (a turn cap stops most of the spiral) | $22.50 / $15.75 |
-| **CL002** broken cache prefix | `R × in(3,500)`: the static prompt is billed at full price | `waste × 85%` (the cached-read discount) | $175.00 / $148.75 |
-| **CL003** no output cap | `R × out(900 − 250)`: average uncapped output vs. the cap | `waste` (the cap removes exactly the excess) | $162.50 / $162.50 |
-| **CL004** flagship in helper | `R × (in(1,500) + out(300))` at flagship | `R × (flagship − lightweight)` per-run cost | $300.00 / $292.50 |
-| **CL005** browser MCP | `R × 10% × in(110,000 − 25,000)`: page snapshots vs. HTTP fetch on runs that browse | `waste` | $425.00 / $425.00 |
-
-Each finding is costed on its own, so two findings on the same call path are both counted.
-
-## Overriding assumptions
-
-Write a JSON file that contains only the keys you want to change, and pass it with `--pricing`:
-
-```json
-{
-  "pricing_per_million_tokens": {
-    "standard": {"input": 3.00, "output": 15.00},
-    "my-cheap-model": {"input": 0.25, "output": 1.25}
-  },
-  "rules": {
-    "CL002": {"static_prompt_tokens": 8000},
-    "CL004": {"to_tier": "my-cheap-model"}
-  }
-}
-```
-
-```bash
-costlint scan . --no-ai --runs 100000 --pricing pricing.json
-```
-
-The file is checked when it's loaded:
-- Unknown keys are rejected, so a typo can't silently do nothing. The exception is new pricing tiers, which you're allowed to add.
-- Numbers must be non-negative.
-- Every tier a rule refers to must exist and have both `input` and `output` prices.
+Reading provider usage exports and tracing call sites to attach real costs to findings may come in a later version.

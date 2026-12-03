@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased (0.4.0)
+
+**No more guessed dollar amounts.** The monthly "waste" figures were based on assumed traffic (25,000 runs/month for every finding) and assumed token counts, not on your usage. They were removed so that every number CostLint shows can be checked in the code. See [docs/COST_MODEL.md](https://github.com/Appemout/costLint/blob/main/docs/COST_MODEL.md).
+
+**New**
+- **Facts on every finding.** Each finding lists what CostLint read in the code: the model, the call, the value that breaks the prompt cache and its position, the loop and how it can exit. Shown in the terminal, the PR comment, the web UI and `report.json` (`facts`).
+- **`# costlint: ignore[CL003]`** on the reported line silences a false alarm; `# costlint: ignore` silences every rule on that line. For multi-line calls, the comment can go on the first or last line.
+- **`[tool.costlint]` in `pyproject.toml`**: `exclude` (paths not to scan) and `ignore` (rules to turn off). Also `--config FILE` and `--ignore CL005,...`. The GitHub Action picks the settings up from your repository.
+- Output shows how many files were excluded and how many findings were ignored.
+
+**Changed**
+- CL004's fix no longer names specific small models, which go out of date; it suggests the provider's small tier.
+- CL003's explanation says what an uncapped reply means instead of "can exceed budget".
+
+**Removed**
+- Dollar estimates in the terminal, PR comment, web UI and `report.json` (`cost_summary`, `estimated_monthly_waste_usd`, `estimated_monthly_savings_usd`).
+- `costlint.estimator` and `CostSummary` from the Python API.
+- `--runs` and `--pricing` (still accepted with a warning, no effect), the web UI's "Runs / Month" input, and the action's `runs-per-month` input (ignored).
+
 ## 0.3.1
 
 **New**

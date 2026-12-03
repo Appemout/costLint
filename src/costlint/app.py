@@ -12,9 +12,8 @@ from datetime import datetime
 import streamlit as st
 
 from costlint.scanner import scan_source, scan_path
-from costlint.estimator import estimate_costs
 from costlint.patcher import generate_patch
-from costlint.models import Finding, CostSummary, PatchResult
+from costlint.models import Finding, PatchResult
 
 
 # Largest paste accepted by the text box (about 2,500 lines); keeps the public demo responsive.
@@ -66,9 +65,6 @@ def init_session_state():
     
     if "scan_results" not in st.session_state:
         st.session_state.scan_results = None
-    
-    if "cost_summary" not in st.session_state:
-        st.session_state.cost_summary = None
     
     if "patch_result" not in st.session_state:
         st.session_state.patch_result = None
@@ -133,35 +129,16 @@ def format_severity_badge(severity: str) -> str:
     return badges.get(severity, severity.upper())
 
 
-def format_currency(value: float) -> str:
-    """Format as USD currency."""
-    return f"${value:,.2f}"
-
-
-def render_metrics_cards(findings: list[Finding], cost_summary: CostSummary):
-    """Render top metric cards."""
+def render_metrics_cards(findings: list[Finding]):
+    """Render top metric cards: findings by severity."""
     col1, col2, col3, col4 = st.columns(4)
-    
-    with col1:
-        st.metric("Leaks Found", len(findings), delta=None)
-
-    with col2:
-        st.metric("Estimated Waste/mo", format_currency(cost_summary.estimated_monthly_waste_usd), delta=None)
-
-    with col3:
-        st.metric(
-            "Recoverable/mo",
-            format_currency(cost_summary.estimated_monthly_recoverable_usd),
-            delta=f"{cost_summary.recoverable_percentage:.1f}% of waste",
-            delta_color="off",
-        )
-
-    with col4:
-        st.metric("Remaining After Fixes/mo", format_currency(cost_summary.estimated_monthly_residual_usd), delta=None)
-
+    col1.metric("Leaks Found", len(findings))
+    col2.metric("High", sum(f.severity == "high" for f in findings))
+    col3.metric("Medium", sum(f.severity == "medium" for f in findings))
+    col4.metric("Low", sum(f.severity == "low" for f in findings))
     st.caption(
-        f"Illustrative estimate at {cost_summary.runs_per_month:,} runs/month using generic token prices — "
-        "not your actual bill. See docs/COST_MODEL.md."
+        "CostLint reports what it finds in the code. It doesn't estimate dollar amounts: "
+        "those depend on your traffic and prices, which the code doesn't show."
     )
 
 
@@ -178,23 +155,23 @@ def render_findings_list(findings: list[Finding]):
             f"{finding.rule_id} — {finding.title} @ Line {finding.line_number}",
             expanded=(idx == 1)
         ):
-            col1, col2, col3 = st.columns([1, 1, 2])
-            
+            col1, col2 = st.columns(2)
+
             with col1:
                 st.write(f"**Severity:** {format_severity_badge(finding.severity)}")
                 st.write(f"**Rule:** {finding.rule_id}")
-            
+
             with col2:
                 st.write(f"**Location:** Line {finding.line_number}")
                 if finding.function_name:
                     st.write(f"**Function:** `{finding.function_name}`")
-            
-            with col3:
-                st.write(f"**Monthly Waste:** {format_currency(finding.estimated_monthly_waste_usd)}")
-                st.write(f"**Monthly Savings:** {format_currency(finding.estimated_monthly_savings_usd)}")
-            
+
             st.write("**Explanation:**")
             st.write(finding.explanation)
+
+            if finding.facts:
+                st.write("**Found in the code:**")
+                st.table({"Fact": list(finding.facts), "Value": list(finding.facts.values())})
             
             st.write("**Recommended Fix:**")
             st.write(finding.recommended_fix)
@@ -291,16 +268,6 @@ def main():
     with st.sidebar:
         st.markdown("## ⚙️ CostLint Configuration")
         
-        # Runs per month
-        runs_per_month = st.number_input(
-            "Runs / Month",
-            min_value=1000,
-            max_value=1000000,
-            value=25000,
-            step=5000,
-            help="Estimated number of LLM API calls per month"
-        )
-        
         available_models = ["claude-haiku-4.5", "claude-haiku-5.5", "gpt-6-luna", "auto"]
         if is_cloud:
             # Public deployment: never spend the host's AI credits on visitors' requests.
@@ -334,7 +301,7 @@ def main():
             
             **Features:**
             - 🔍 Detect 5 concrete cost leak patterns
-            - 💵 Estimate monthly savings
+            - 📋 Show the facts behind every finding
             - 🤖 Auto-patch via Copilot SDK
             - ☑️ Offline testing (dry-run mode)
             
@@ -441,9 +408,7 @@ def main():
                         st.error(f"❌ Path not found: {target_path}")
                     else:
                         try:
-                            findings = scan_path(target_path)
-                            enriched_findings, cost_summary = estimate_costs(findings, runs_per_month)
-                            st.session_state.scan_results = (enriched_findings, cost_summary)
+                            st.session_state.scan_results = scan_path(target_path)
                         except Exception as e:
                             st.session_state.scan_results = None
                             st.error(f"❌ Error scanning path: {e}")
@@ -461,16 +426,12 @@ def main():
             else:
                 with st.spinner("🔍 Scanning code for cost leaks..."):
                     # Scan
-                    findings = scan_source(code_input, file_path="<input>")
-                    
-                    # Estimate costs
-                    enriched_findings, cost_summary = estimate_costs(findings, runs_per_month)
-                    
+                    enriched_findings = scan_source(code_input, file_path="<input>")
+
                     # Store in session state for persistence
                     st.session_state.findings = enriched_findings
-                    st.session_state.cost_summary = cost_summary
-                    st.session_state.scan_results = (enriched_findings, cost_summary)
-                    
+                    st.session_state.scan_results = enriched_findings
+
                     # Generate patch in BOTH dry-run and live modes when findings exist
                     if enriched_findings:
                         with st.spinner(f"📝 Generating {'dry-run' if dry_run_mode else 'live Copilot SDK'} patch..."):
@@ -503,11 +464,11 @@ def main():
                         st.session_state.patch_result = None
     
     # Display results if available (always, even after reruns)
-    if st.session_state.scan_results:
-        findings, cost_summary = st.session_state.scan_results
-        
+    if st.session_state.scan_results is not None:
+        findings = st.session_state.scan_results
+
         st.markdown("---")
-        render_metrics_cards(findings, cost_summary)
+        render_metrics_cards(findings)
         
         st.markdown("---")
         render_findings_list(findings)
