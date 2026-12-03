@@ -9,6 +9,10 @@
 - **`# costlint: ignore[CL003]`** on the reported line silences a false alarm; `# costlint: ignore` silences every rule on that line. For multi-line calls, the comment can go on the first or last line.
 - **`[tool.costlint]` in `pyproject.toml`**: `exclude` (paths not to scan) and `ignore` (rules to turn off). Also `--config FILE` and `--ignore CL005,...`. The GitHub Action picks the settings up from your repository.
 - Output shows how many files were excluded and how many findings were ignored.
+- **Baselines** for existing projects: `--write-baseline FILE` records the current findings; `--baseline FILE` (or `baseline = "..."` in `[tool.costlint]`) then reports only new ones. Findings are matched by rule, file and the code on the line, so they survive line moves.
+- **SARIF 2.1.0 output** with `--sarif FILE`, for GitHub code scanning and IDEs.
+- **GitHub Action:** findings appear as annotations on the PR's changed lines (`annotations`, on by default), and `upload-sarif: true` sends them to GitHub code scanning. New output `sarif-file`.
+- **pre-commit hook** (`id: costlint`): blocks commits with high-severity findings.
 
 **Changed**
 - CL004's fix no longer names specific small models, which go out of date; it suggests the provider's small tier.

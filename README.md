@@ -115,9 +115,42 @@ Project settings go in `pyproject.toml`. CostLint uses the nearest one (from the
 [tool.costlint]
 exclude = ["examples", "scripts/*.py"]   # paths not to scan
 ignore = ["CL005"]                       # rules to turn off
+baseline = ".costlint-baseline.json"     # report only findings not in this file
 ```
 
 `exclude` patterns are relative to the `pyproject.toml`. A pattern without `/` (`examples`, `*_demo.py`) matches any folder or file name; one with `/` (`scripts/*.py`, `src/legacy`) matches from the project root. Excluded paths are skipped even when passed explicitly, as the GitHub Action does.
+
+### Adopting CostLint in an existing project (baseline)
+
+An older codebase may already have dozens of findings. To start blocking new leaks without fixing every old one first, record the current findings once and commit the file:
+
+```bash
+costlint scan . --write-baseline .costlint-baseline.json
+```
+
+Then point CostLint at it, with `baseline = ".costlint-baseline.json"` in `[tool.costlint]` or `--baseline FILE`. Findings in the baseline are hidden and counted ("In baseline (not shown): 12"); only new ones are reported, and only they can fail `--fail-on-high`. A finding is matched by rule, file and the code on its line, not by line number, so editing other parts of the file doesn't bring old findings back. Re-run `--write-baseline` after fixing old findings to shrink the file.
+
+### SARIF (GitHub code scanning, IDEs)
+
+```bash
+costlint scan . --sarif costlint.sarif
+```
+
+writes the findings as [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html), with paths relative to the current directory. Upload it to GitHub code scanning (the action can do this, see below) to list findings under **Security → Code scanning**, or open it in an IDE with a SARIF viewer.
+
+### pre-commit
+
+To check staged files before every commit with [pre-commit](https://pre-commit.com), add to `.pre-commit-config.yaml`:
+
+```yaml
+repos:
+  - repo: https://github.com/Appemout/costLint
+    rev: v0.4.0
+    hooks:
+      - id: costlint
+```
+
+The commit is blocked only by high-severity findings. Set `args: []` on the hook to report without blocking. `[tool.costlint]` settings apply.
 
 ### `costlint scan` options
 
@@ -127,6 +160,9 @@ ignore = ["CL005"]                       # rules to turn off
 | `--files-from FILE` | | Read paths from a file (NUL- or newline-separated, `-` for stdin) |
 | `--ignore RULES` | | Comma-separated rules to turn off (added to the `ignore` setting) |
 | `--config FILE` | nearest `pyproject.toml` | Where to read `[tool.costlint]` settings from |
+| `--baseline FILE` | the `baseline` setting | Report only findings that aren't in this baseline |
+| `--write-baseline FILE` | | Save all current findings as a baseline |
+| `--sarif FILE` | | Also write the findings as SARIF 2.1.0 |
 | `--fix` | off | Generate fixes with the Copilot SDK (sends affected files to Copilot); patches go to `--out` or `./costlint_out` |
 | `--no-ai` | | No-op; scanning without AI is the default (kept for compatibility) |
 | `--model NAME` | `$COSTLINT_MODEL` or `claude-haiku-4.5` | Model for live patching |
@@ -199,6 +235,7 @@ jobs:
 
 On every PR the action:
 - scans the added or modified `.py` files, skipping test directories;
+- marks each finding on its line in the PR's **Files changed** view (annotations);
 - posts the report as a PR comment, and updates that same comment on later pushes;
 - **fails the check if there are high-severity findings**.
 
@@ -210,11 +247,13 @@ To actually block merging, mark the check as **required** in your branch protect
 | `exclude` | `(^\|/)tests?/` | Regex of changed paths to skip |
 | `fail-on-high` | `true` | Fail the check on high-severity findings |
 | `comment` | `true` | Post/update the PR comment |
+| `annotations` | `true` | Show findings on the changed lines of the PR |
+| `upload-sarif` | `false` | Upload findings to GitHub code scanning (Security tab). Needs `security-events: write` in the workflow's `permissions` |
 | `python-version` | `3.12` | Python used to run CostLint |
 
-The action reads `[tool.costlint]` from your repository's `pyproject.toml` and honours `# costlint: ignore` comments. The old `runs-per-month` input is ignored.
+The action reads `[tool.costlint]` from your repository's `pyproject.toml` (including `baseline`) and honours `# costlint: ignore` comments. The old `runs-per-month` input is ignored.
 
-Outputs: `findings`, `high-findings`, `report-dir` (contains `report.json` and `pr_comment.md`). Fork PRs get a read-only token, so the comment is skipped with a warning; the check still runs. To comment on fork PRs too, copy [`costlint-comment.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/costlint-comment.yml).
+Outputs: `findings`, `high-findings`, `report-dir` (contains `report.json`, `pr_comment.md` and `costlint.sarif`), `sarif-file`. Fork PRs get a read-only token, so the comment is skipped with a warning; the check still runs. To comment on fork PRs too, copy [`costlint-comment.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/costlint-comment.yml).
 
 This repository runs the same action on its own PRs ([`costlint.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/costlint.yml)). [`tests.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/tests.yml) runs the test suite on Python 3.10–3.13.
 
@@ -246,7 +285,7 @@ print(patch.unified_diff)
 
 ```bash
 pip install -e ".[dev]"
-pytest -q                 # 246 tests, all offline (the Copilot SDK is faked)
+pytest -q                 # 262 tests, all offline (the Copilot SDK is faked)
 python -m py_compile app.py src/costlint/app.py
 ```
 
@@ -255,6 +294,8 @@ costLint/
 ├── src/costlint/
 │   ├── scanner.py      # AST rules CL001–CL005
 │   ├── config.py       # [tool.costlint] settings
+│   ├── baseline.py     # --baseline / --write-baseline
+│   ├── sarif.py        # --sarif output
 │   ├── patcher.py      # dry-run and Copilot SDK patching
 │   ├── cli.py          # `costlint scan` / `costlint ui` (also `python -m costlint`)
 │   ├── app.py          # Streamlit UI

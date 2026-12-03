@@ -1,0 +1,19 @@
+# Hook for https://pre-commit.com. In your project's .pre-commit-config.yaml:
+#
+#   repos:
+#     - repo: https://github.com/Appemout/costLint
+#       rev: v0.4.0
+#       hooks:
+#         - id: costlint
+#
+# pre-commit passes the staged Python files. By default the commit is blocked only by
+# high-severity findings; set `args: []` to report without blocking. [tool.costlint]
+# settings (exclude, ignore, baseline) in pyproject.toml apply.
+- id: costlint
+  name: CostLint
+  description: Find LLM cost leaks (runaway agent loops, broken prompt caches, uncapped output) in Python code.
+  entry: costlint scan
+  args: [--fail-on-high]
+  language: python
+  types: [python]
+  require_serial: true

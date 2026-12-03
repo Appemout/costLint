@@ -7,9 +7,11 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .baseline import BaselineError, load_baseline, new_findings, write_baseline
 from .config import Config, ConfigError, load_config, parse_rule_list
 from .models import ScanReport
 from .patcher import generate_patch
+from .sarif import write_sarif
 from .scanner import iter_python_files, scan_source_counted
 
 TABLE_WIDTH = 100
@@ -81,6 +83,21 @@ def build_parser() -> argparse.ArgumentParser:
             "Save report.json and pr_comment.md (and --fix patches) to this directory. "
             "Without it, results are only printed to the terminal"
         ),
+    )
+    scan_parser.add_argument(
+        "--sarif",
+        metavar="FILE",
+        help="Also write the findings as SARIF 2.1.0 (for GitHub code scanning and IDEs)",
+    )
+    scan_parser.add_argument(
+        "--baseline",
+        metavar="FILE",
+        help="Report only findings that aren't in this baseline (default: the 'baseline' setting)",
+    )
+    scan_parser.add_argument(
+        "--write-baseline",
+        metavar="FILE",
+        help="Save all current findings as a baseline, to hide them in later scans",
     )
     scan_parser.add_argument(
         "--fail-on-high",
@@ -190,7 +207,27 @@ def _handle_scan(args) -> int:
     files, excluded = _collect_files(target_paths, config)
     all_findings, ignored = _scan_files(files, config)
 
-    print(f"Found {len(all_findings)} cost leak findings")
+    # Baselines and SARIF use paths relative to the current directory (the repository
+    # root in CI), whatever was passed on the command line.
+    cwd = Path.cwd().resolve()
+    repo_paths = {id(f): _relative_to(f.file_path, cwd) for f in all_findings}
+    repo_path = lambda f: repo_paths[id(f)]  # noqa: E731
+
+    in_baseline = 0
+    if getattr(args, "write_baseline", None):
+        count = write_baseline(args.write_baseline, all_findings, repo_path)
+        print(f"Baseline written: {args.write_baseline} ({count} finding(s))")
+    else:
+        baseline_file = getattr(args, "baseline", None) or config.baseline
+        if baseline_file:
+            try:
+                known = load_baseline(baseline_file)
+            except BaselineError as e:
+                print(f"Error: {e}", file=sys.stderr)
+                return 1
+            all_findings, in_baseline = new_findings(all_findings, known, repo_path)
+
+    print(f"Found {len(all_findings)} cost leak findings" + (" not in the baseline" if in_baseline else ""))
 
     # Group by the real on-disk path *before* file_path is rewritten for display,
     # so the patcher can still open the source file (CLI-2).
@@ -217,8 +254,11 @@ def _handle_scan(args) -> int:
         scanned_files=len(files),
         findings=findings,
         ignored_findings=ignored,
+        baseline_findings=in_baseline,
         patches=patches,
     )
+    if getattr(args, "sarif", None):
+        write_sarif(args.sarif, findings, repo_path)
 
     _print_summary_table(report, excluded=excluded)
 
@@ -242,6 +282,15 @@ def _handle_scan(args) -> int:
             print(f"FAIL: {len(high_findings)} high-severity findings detected")
             return 1
     return 0
+
+
+def _relative_to(path: str, root: Path) -> str:
+    """Path relative to root with forward slashes, or the absolute path if outside it."""
+    resolved = Path(path).resolve()
+    try:
+        return resolved.relative_to(root).as_posix()
+    except ValueError:
+        return resolved.as_posix()
 
 
 def _collect_files(target_paths: list[Path], config: Config) -> tuple[list[Path], int]:
@@ -327,6 +376,8 @@ def _print_summary_table(report: ScanReport, excluded: int = 0):
     print(f"Findings: {len(report.findings)}")
     if report.ignored_findings:
         print(f"Ignored: {report.ignored_findings} (costlint: ignore comments or the ignore setting)")
+    if report.baseline_findings:
+        print(f"In baseline (not shown): {report.baseline_findings}")
     print()
 
     if not report.findings:
@@ -396,11 +447,15 @@ def _generate_pr_comment(report: ScanReport) -> str:
 
     if not report.findings:
         comment += f"✓ No cost leaks detected in {report.scanned_files} scanned file(s).\n"
+        if report.baseline_findings:
+            comment += f"\n{report.baseline_findings} finding(s) already in the baseline are not shown.\n"
         return comment
 
     comment += f"**Findings:** {len(report.findings)} cost leak(s) detected"
     if report.ignored_findings:
         comment += f" ({report.ignored_findings} ignored)"
+    if report.baseline_findings:
+        comment += f"; {report.baseline_findings} more already in the baseline"
     comment += "\n\n"
 
     comment += "### Detected Issues\n\n"

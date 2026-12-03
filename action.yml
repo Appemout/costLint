@@ -27,6 +27,12 @@ inputs:
   comment:
     description: 'Post (and update) the report as a PR comment.'
     default: 'true'
+  annotations:
+    description: 'Show findings as annotations on the changed lines of the PR.'
+    default: 'true'
+  upload-sarif:
+    description: 'Upload the findings to GitHub code scanning (Security tab). Needs `security-events: write`.'
+    default: 'false'
   runs-per-month:
     description: 'Deprecated and ignored: CostLint 0.4.0 no longer shows dollar estimates.'
     default: ''
@@ -45,8 +51,11 @@ outputs:
     description: 'Number of high-severity findings.'
     value: ${{ steps.scan.outputs.high }}
   report-dir:
-    description: 'Directory with report.json and pr_comment.md.'
+    description: 'Directory with report.json, pr_comment.md and costlint.sarif.'
     value: ${{ steps.scan.outputs.report_dir }}
+  sarif-file:
+    description: 'Path of the SARIF file (empty when no Python files were scanned).'
+    value: ${{ steps.scan.outputs.sarif }}
 
 runs:
   using: composite
@@ -97,13 +106,42 @@ runs:
           exit 0
         fi
 
-        costlint scan --files-from "$list" --no-ai --out "$report_dir"
+        costlint scan --files-from "$list" --no-ai --out "$report_dir" --sarif "$report_dir/costlint.sarif"
+        echo "sarif=$report_dir/costlint.sarif" >> "$GITHUB_OUTPUT"
         python - "$report_dir/report.json" >> "$GITHUB_OUTPUT" <<'PY'
         import json, sys
         findings = json.load(open(sys.argv[1], encoding="utf-8"))["findings"]
         print(f"findings={len(findings)}")
         print(f"high={sum(f['severity'] == 'high' for f in findings)}")
         PY
+
+    - name: Annotate findings
+      if: inputs.annotations == 'true' && steps.scan.outputs.sarif != ''
+      shell: bash
+      env:
+        SARIF: ${{ steps.scan.outputs.sarif }}
+      run: |
+        python - "$SARIF" <<'PY'
+        import json, sys
+        def esc(text, prop=False):
+            text = str(text).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            return text.replace(":", "%3A").replace(",", "%2C") if prop else text
+        log = json.load(open(sys.argv[1], encoding="utf-8"))
+        for r in log["runs"][0]["results"]:
+            loc = r["locations"][0]["physicalLocation"]
+            level = {"error": "error", "warning": "warning"}.get(r["level"], "notice")
+            title = esc(f"CostLint {r['ruleId']}", prop=True)
+            region = loc["region"]
+            print(f"::{level} file={esc(loc['artifactLocation']['uri'], True)},line={region['startLine']},"
+                  f"endLine={region['endLine']},title={title}::{esc(r['message']['text'])}")
+        PY
+
+    - name: Upload to code scanning
+      if: inputs.upload-sarif == 'true' && steps.scan.outputs.sarif != ''
+      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif }}
+        category: costlint
 
     - name: Comment on PR
       if: inputs.comment == 'true' && github.event_name == 'pull_request' && steps.scan.outputs.findings != ''
