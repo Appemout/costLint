@@ -49,4 +49,6 @@ class ScanReport(BaseModel):
     findings: list[Finding] = Field(default_factory=list)
     # Findings silenced by `# costlint: ignore` comments or the `ignore` setting.
     ignored_findings: int = Field(default=0, ge=0)
+    # Findings left out because they are in the baseline (--baseline).
+    baseline_findings: int = Field(default=0, ge=0)
     patches: list[PatchResult] = Field(default_factory=list)

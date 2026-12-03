@@ -3,6 +3,7 @@
     [tool.costlint]
     exclude = ["examples", "scripts/*.py"]   # paths not to scan
     ignore = ["CL005"]                       # rules to turn off
+    baseline = ".costlint-baseline.json"     # report only findings not in this file
 
 CostLint uses the nearest pyproject.toml (from the current directory upwards) that has a
 `[tool.costlint]` table, or the file given with `--config`.
@@ -19,7 +20,7 @@ else:  # pragma: no cover - exercised on Python 3.10 only
     import tomli as tomllib
 
 RULE_IDS = ("CL001", "CL002", "CL003", "CL004", "CL005")
-KNOWN_KEYS = {"exclude", "ignore"}
+KNOWN_KEYS = {"exclude", "ignore", "baseline"}
 
 
 class ConfigError(ValueError):
@@ -31,6 +32,7 @@ class Config:
     root: Path = field(default_factory=Path.cwd)
     exclude: list[str] = field(default_factory=list)
     ignore: set[str] = field(default_factory=set)
+    baseline: Path | None = None  # resolved against the config's directory
     source: Path | None = None  # the pyproject.toml the settings came from
 
     def is_excluded(self, path: str | Path) -> bool:
@@ -98,7 +100,14 @@ def load_config(path: str | Path | None = None, start: Path | None = None) -> Co
     bad = ignore - set(RULE_IDS)
     if bad:
         raise ConfigError(f"{source}: unknown rule(s) in ignore: {', '.join(sorted(bad))}")
-    return Config(root=source.resolve().parent, exclude=exclude, ignore=ignore, source=source)
+    baseline = table.get("baseline")
+    if baseline is not None and (not isinstance(baseline, str) or not baseline.strip()):
+        raise ConfigError(f"{source}: [tool.costlint] baseline must be a file path")
+    root = source.resolve().parent
+    return Config(
+        root=root, exclude=exclude, ignore=ignore, source=source,
+        baseline=root / baseline if baseline else None,
+    )
 
 
 def parse_rule_list(value: str) -> set[str]:
