@@ -1,9 +1,11 @@
 """Deterministic Python AST scanner for detecting cost leaks."""
 
 import ast
+import io
 import os
 import re
 import string
+import tokenize
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -142,6 +144,58 @@ BLOCKING_RECEIVE_METHODS = {"recv", "receive", "receive_message", "receive_messa
 DELEGATED_RETRY_TOKENS = {"attempt", "attempts", "retry", "retries"}
 
 
+# `# costlint: ignore` silences every rule on that line; `# costlint: ignore[CL003, CL001]`
+# silences only the listed rules.
+_IGNORE_COMMENT = re.compile(r"#\s*costlint:\s*ignore(?:\[([^\]]*)\])?", re.IGNORECASE)
+ALL_RULES = "*"
+
+
+def _ignore_comments(source_code: str) -> dict[int, set[str]]:
+    """Map line number -> rule ids silenced by a `# costlint: ignore` comment on that line."""
+    ignores: dict[int, set[str]] = {}
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(source_code).readline))
+    except (tokenize.TokenError, SyntaxError):
+        return ignores
+    for tok in tokens:
+        if tok.type != tokenize.COMMENT:
+            continue
+        match = _IGNORE_COMMENT.search(tok.string)
+        if not match:
+            continue
+        rules = {r.strip().upper() for r in (match.group(1) or "").split(",") if r.strip()}
+        ignores.setdefault(tok.start[0], set()).update(rules or {ALL_RULES})
+    return ignores
+
+
+def _is_ignored(finding: Finding, ignores: dict[int, set[str]]) -> bool:
+    """A finding is silenced by a comment on its first line, or on its last line for
+    multi-line calls and statements (not loops: a comment inside a loop body shouldn't
+    silence the loop)."""
+    lines = {finding.line_number}
+    if finding.rule_id != "CL001":
+        lines.add(finding.end_line_number)
+    for line in lines:
+        rules = ignores.get(line, set())
+        if ALL_RULES in rules or finding.rule_id in rules:
+            return True
+    return False
+
+
+def _short(node: ast.AST, limit: int = 80) -> str:
+    """Source text of a node, shortened for display."""
+    try:
+        text = " ".join(ast.unparse(node).split())
+    except Exception:  # pragma: no cover - ast.unparse handles every parsed node
+        return "?"
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _approx_tokens(chars: int) -> str:
+    """Characters with a rough token count (about 4 characters per token in English)."""
+    return f"{chars:,} characters (about {max(1, round(chars / 4)):,} tokens)"
+
+
 def _tokens(name: str) -> set[str]:
     """Split a dotted/snake_case/camelCase identifier into lowercase word tokens."""
     out: set[str] = set()
@@ -246,15 +300,26 @@ def iter_python_files(target_path: str | Path) -> Iterator[Path]:
 
 
 def scan_source(source_code: str, file_path: str = "<input>") -> list[Finding]:
-    """Scan Python source code for cost leaks. Returns [] for code that doesn't parse."""
+    """Scan Python source code for cost leaks. Returns [] for code that doesn't parse.
+
+    Findings silenced with a `# costlint: ignore` comment are left out.
+    """
+    return scan_source_counted(source_code, file_path)[0]
+
+
+def scan_source_counted(source_code: str, file_path: str = "<input>") -> tuple[list[Finding], int]:
+    """Like scan_source, but also returns how many findings `# costlint: ignore` silenced."""
     try:
         tree = ast.parse(source_code)
-    except SyntaxError:
-        return []
+    except (SyntaxError, ValueError):  # ValueError: source contains NUL bytes
+        return [], 0
 
     scanner = _CostLeakScanner(source_code, file_path, tree)
     scanner.visit(tree)
-    return sorted(scanner.findings, key=lambda f: (f.line_number, f.rule_id))
+    findings = sorted(scanner.findings, key=lambda f: (f.line_number, f.rule_id))
+    ignores = _ignore_comments(source_code)
+    kept = [f for f in findings if not _is_ignored(f, ignores)]
+    return kept, len(findings) - len(kept)
 
 
 def scan_path(target_path: str) -> list[Finding]:
@@ -278,6 +343,8 @@ class _CostLeakScanner(ast.NodeVisitor):
         self.lines = source_code.splitlines()
         self.current_function: str | None = None
         self._cl005_reported = False
+        # String constants assigned in the function being visited (model = "gpt-5.5").
+        self._local_strings: dict[str, str] = {}
 
         # Module-level string constants, used to resolve model names and prompt lengths.
         self.variable_values: dict[str, str] = {}
@@ -338,11 +405,32 @@ class _CostLeakScanner(ast.NodeVisitor):
         self._visit_function(node)
 
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        old_func = self.current_function
+        old_func, old_strings = self.current_function, self._local_strings
         self.current_function = node.name
+        self._local_strings = {
+            target.id: n.value.value
+            for n in _walk_shallow(node)
+            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)
+            for target in n.targets if isinstance(target, ast.Name)
+        }
         self._check_flagship_model_in_function(node)
         self.generic_visit(node)
-        self.current_function = old_func
+        self.current_function, self._local_strings = old_func, old_strings
+
+    def _model_fact(self, node: ast.Call) -> str:
+        """The model a call uses, as far as this file shows it."""
+        for keyword in node.keywords:
+            if keyword.arg not in ("model", "model_name"):
+                continue
+            value = keyword.value
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                return value.value
+            if isinstance(value, ast.Name):
+                known = self._local_strings.get(value.id) or self.variable_values.get(value.id)
+                if known:
+                    return known
+            return f"set by `{_short(value, 50)}` (value not in this file)"
+        return "not set in this call"
 
     def visit_While(self, node: ast.While) -> None:
         self._check_unbounded_loop(node)
@@ -365,11 +453,20 @@ class _CostLeakScanner(ast.NodeVisitor):
                     f"{PREFIX_WINDOW} characters, so the prompt cache prefix changes on every call.",
                 )
 
-        if self._is_llm_completion_call(node) and not self._has_max_tokens_kwarg(node)                 and not self._capped_by_model_config(node):
+        if self._is_llm_completion_call(node) and not self._has_max_tokens_kwarg(node) \
+                and not self._capped_by_model_config(node):
             self._add(
                 "CL003", "Missing Output Token Limit", "medium", node,
-                explanation="LLM call has no output token limit. Uncapped output can exceed budget.",
+                explanation=(
+                    "LLM call has no output token limit, so the length (and cost) of every reply "
+                    "is decided by the model, up to its maximum."
+                ),
                 fix=self._output_limit_fix(node),
+                facts={
+                    "Call": f"{_full_name(node.func)}()",
+                    "Model": self._model_fact(node),
+                    "Output limit": "none",
+                },
             )
         self.generic_visit(node)
 
@@ -409,6 +506,7 @@ class _CostLeakScanner(ast.NodeVisitor):
             self._cl005_reported = True
             self._add(
                 "CL005", "Stateful Browser MCP Server", "low", node,
+                facts={"Server": value},
                 explanation=(
                     f"Browser-automation MCP server '{value}' is configured. Browser MCP tools send "
                     "large page snapshots on every step; if the agent only reads pages, a plain "
@@ -432,17 +530,30 @@ class _CostLeakScanner(ast.NodeVisitor):
                 "Loop that calls an LLM/agent has no exit and no maximum turn/retry guard, "
                 "so it can run (and bill) indefinitely."
             )
+            exit_fact = "none"
         elif self._retries_on_error(node.body):
             explanation = (
                 "Loop retries the LLM/agent call on errors with no attempt limit: if the call keeps "
                 "failing (invalid output, rate limits, outages) it is retried forever, billing every attempt."
             )
+            exit_fact = "only when the call succeeds; errors go round the loop again"
         else:
             return
+        llm_call = next(n for n in calls if self._is_llm_call(n))
+        if isinstance(node, ast.While):
+            header = f"while {_short(node.test, 60)}"
+        else:
+            header = f"for {_short(node.target, 30)} in {_short(node.iter, 50)}"
         self._add(
             "CL001", "Unbounded Agent / Tool Retry Loop", "high", node,
             explanation=explanation,
             fix="Add a counter-based guard: `max_turns = 5` with break on iteration limit.",
+            facts={
+                "Loop": header,
+                "LLM call in loop": f"{_full_name(llm_call.func)}() at line {llm_call.lineno}",
+                "Exit": exit_fact,
+                "Turn/retry limit": "none",
+            },
         )
 
     def _waits_for_input(self, node: ast.Call) -> bool:
@@ -640,16 +751,29 @@ class _CostLeakScanner(ast.NodeVisitor):
             # Module/class-level code runs once at import, so even datetime.now() or uuid4()
             # there gives every request the same prompt; only per-call construction breaks caching.
             return
-        offset = self._dynamic_offset(value)
-        if offset is not None and offset < PREFIX_WINDOW:
+        found = self._dynamic_offset(value)
+        if found is not None and found[0] < PREFIX_WINDOW:
+            offset, dynamic = found
+            facts = {
+                "Changing value": _short(dynamic, 60),
+                "Position in prompt": f"character {offset}",
+            }
+            static_chars = self._static_len(value)
+            if static_chars:
+                facts["Fixed text in prompt (visible in this file)"] = _approx_tokens(static_chars)
             self._add(
                 "CL002", "Broken Prompt Cache Prefix", "high", node,
                 explanation=explanation,
                 fix="Move dynamic content (times, IDs) to the end of the prompt or into the user message; keep the prefix static.",
+                facts=facts,
             )
 
-    def _dynamic_offset(self, node: ast.expr) -> int | None:
-        """Character offset of the first dynamic content in a string expression, or None."""
+    def _first_dynamic(self, nodes: list[ast.expr]) -> ast.expr | None:
+        return next((n for n in nodes if self._is_dynamic_expr(n)), None)
+
+    def _dynamic_offset(self, node: ast.expr) -> tuple[int, ast.expr] | None:
+        """(character offset, expression) of the first dynamic content in a string
+        expression, or None."""
         if isinstance(node, ast.Constant):
             return None
         if isinstance(node, ast.JoinedStr):
@@ -659,7 +783,7 @@ class _CostLeakScanner(ast.NodeVisitor):
                     offset += len(str(part.value))
                 elif isinstance(part, ast.FormattedValue):
                     if self._is_dynamic_expr(part.value):
-                        return offset
+                        return offset, part.value
                     offset += self._static_len(part.value)
             return None
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
@@ -667,32 +791,36 @@ class _CostLeakScanner(ast.NodeVisitor):
             if left is not None:
                 return left
             right = self._dynamic_offset(node.right)
-            return None if right is None else self._static_len(node.left) + right
+            return None if right is None else (self._static_len(node.left) + right[0], right[1])
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
             if not self._is_dynamic_expr(node.right):
                 return None
-            return self._placeholder_offset(node.left, "%")
+            parts = node.right.elts if isinstance(node.right, ast.Tuple) else [node.right]
+            return self._placeholder_offset(node.left, "%"), self._first_dynamic(parts) or node.right
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             if node.func.attr == "format":
                 args = [*node.args, *(k.value for k in node.keywords)]
-                if not any(self._is_dynamic_expr(a) for a in args):
+                dynamic = self._first_dynamic(args)
+                if dynamic is None:
                     return None
-                return self._format_dynamic_offset(node)
+                return self._format_dynamic_offset(node, dynamic)
             if node.func.attr == "join":
-                return 0 if any(self._is_dynamic_expr(a) for a in node.args) else None
+                dynamic = self._first_dynamic(node.args)
+                return None if dynamic is None else (0, dynamic)
         if isinstance(node, ast.Call) and _full_name(node.func).rsplit(".", 1)[-1][:1].isupper():
             return None  # SystemPromptPart(text, timestamp=...): an object, not a prompt string
-        return 0 if self._is_dynamic_expr(node) else None
+        return (0, node) if self._is_dynamic_expr(node) else None
 
-    def _format_dynamic_offset(self, node: ast.Call) -> int | None:
-        """Offset of the first str.format() field that receives a dynamic argument."""
+    def _format_dynamic_offset(self, node: ast.Call, fallback: ast.expr) -> tuple[int, ast.expr] | None:
+        """Offset and argument of the first str.format() field that receives a dynamic argument."""
         template = node.func.value
-        if not (isinstance(template, ast.Constant) and isinstance(template.value, str))                 or any(k.arg is None for k in node.keywords):
-            return self._placeholder_offset(template, "{")
+        if not (isinstance(template, ast.Constant) and isinstance(template.value, str)) \
+                or any(k.arg is None for k in node.keywords):
+            return self._placeholder_offset(template, "{"), fallback
         try:
             parsed = list(string.Formatter().parse(template.value))
         except ValueError:
-            return self._placeholder_offset(template, "{")
+            return self._placeholder_offset(template, "{"), fallback
         keywords = {k.arg: k.value for k in node.keywords}
         offset, auto = 0, 0
         for literal, field, _, _ in parsed:
@@ -708,7 +836,7 @@ class _CostLeakScanner(ast.NodeVisitor):
             else:
                 arg = keywords.get(name)
             if arg is not None and self._is_dynamic_expr(arg):
-                return offset
+                return offset, arg
             offset += self._static_len(arg) if arg is not None else 0
         return None
 
@@ -872,7 +1000,17 @@ class _CostLeakScanner(ast.NodeVisitor):
                         "CL004", "Over-Provisioned Flagship Model in Lightweight Function", "medium", value,
                         function_name=func.name,
                         explanation=f"Function '{func.name}' is lightweight but uses expensive model '{model}'.",
-                        fix="Use lightweight model: claude-haiku-4.5 or gpt-4o-mini",
+                        fix=(
+                            "If the task works on a smaller model, switch to the provider's small tier "
+                            "(a Haiku-, mini- or Flash-class model) and check the output quality."
+                        ),
+                        facts={
+                            "Model": model,
+                            "Function": (
+                                f"{func.name}(): {length + 1} lines, {llm_calls} LLM call(s)"
+                                + (", name suggests a simple task" if name_hint else "")
+                            ),
+                        },
                         metadata={"model": model},
                     )
 
@@ -888,6 +1026,7 @@ class _CostLeakScanner(ast.NodeVisitor):
         explanation: str,
         fix: str,
         function_name: str | None = None,
+        facts: dict[str, str] | None = None,
         metadata: dict[str, str] | None = None,
     ) -> None:
         self.findings.append(
@@ -902,6 +1041,7 @@ class _CostLeakScanner(ast.NodeVisitor):
                 snippet=self._get_snippet(node),
                 explanation=explanation,
                 recommended_fix=fix,
+                facts=facts or {},
                 metadata=metadata or {},
             )
         )

@@ -28,8 +28,8 @@ inputs:
     description: 'Post (and update) the report as a PR comment.'
     default: 'true'
   runs-per-month:
-    description: 'LLM runs per month used for the cost estimates.'
-    default: '25000'
+    description: 'Deprecated and ignored: CostLint 0.4.0 no longer shows dollar estimates.'
+    default: ''
   python-version:
     description: 'Python used to run CostLint.'
     default: '3.12'
@@ -67,7 +67,6 @@ runs:
       env:
         PATHS: ${{ inputs.paths }}
         EXCLUDE: ${{ inputs.exclude }}
-        RUNS: ${{ inputs.runs-per-month }}
         BASE_REF: ${{ github.base_ref }}
       run: |
         report_dir="$RUNNER_TEMP/costlint"
@@ -98,7 +97,7 @@ runs:
           exit 0
         fi
 
-        costlint scan --files-from "$list" --no-ai --runs "$RUNS" --out "$report_dir"
+        costlint scan --files-from "$list" --no-ai --out "$report_dir"
         python - "$report_dir/report.json" >> "$GITHUB_OUTPUT" <<'PY'
         import json, sys
         findings = json.load(open(sys.argv[1], encoding="utf-8"))["findings"]

@@ -7,22 +7,19 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .estimator import DEFAULT_ASSUMPTIONS, estimate_costs, load_assumptions
+from .config import Config, ConfigError, load_config, parse_rule_list
 from .models import ScanReport
 from .patcher import generate_patch
-from .scanner import iter_python_files, scan_path
+from .scanner import iter_python_files, scan_source_counted
 
-ILLUSTRATIVE_NOTE = "Illustrative estimate based on generic token prices; see docs/COST_MODEL.md."
 TABLE_WIDTH = 100
 # Patches need somewhere to go, so live (AI) mode writes here when --out isn't given.
 DEFAULT_PATCH_DIR = "costlint_out"
-
-
-def _positive_int(value: str) -> int:
-    number = int(value)
-    if number < 1:
-        raise argparse.ArgumentTypeError("must be >= 1")
-    return number
+REMOVED_COST_FLAGS_NOTE = (
+    "Warning: --runs and --pricing are ignored. CostLint 0.4.0 no longer shows dollar "
+    "estimates, because they were based on assumed traffic and token counts, not your usage. "
+    "See docs/COST_MODEL.md."
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -44,16 +41,18 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="FILE",
         help="Read paths to scan from FILE (NUL- or newline-separated; '-' for stdin)",
     )
+    # Removed in 0.4.0 (dollar estimates); still accepted so existing scripts keep working.
+    scan_parser.add_argument("--runs", default=None, help=argparse.SUPPRESS)
+    scan_parser.add_argument("--pricing", default=None, help=argparse.SUPPRESS)
     scan_parser.add_argument(
-        "--runs",
-        type=_positive_int,
-        default=25_000,
-        help="Estimated runs per month (default: 25000)",
+        "--config",
+        metavar="FILE",
+        help="pyproject.toml to read [tool.costlint] settings from (default: the nearest one)",
     )
     scan_parser.add_argument(
-        "--pricing",
-        metavar="JSON",
-        help="JSON file overriding cost-model assumptions (see docs/COST_MODEL.md)",
+        "--ignore",
+        metavar="RULES",
+        help="Comma-separated rules to turn off, e.g. CL005 (added to the config's ignore list)",
     )
     scan_parser.add_argument(
         "--fix",
@@ -163,19 +162,23 @@ def _handle_scan(args) -> int:
             print(f"Error: Path does not exist: {target_path}", file=sys.stderr)
             return 1
 
-    assumptions = DEFAULT_ASSUMPTIONS
-    if getattr(args, "pricing", None):
-        try:
-            assumptions = load_assumptions(args.pricing)
-        except (OSError, ValueError) as e:
-            print(f"Error: invalid --pricing file: {e}", file=sys.stderr)
-            return 1
+    if getattr(args, "runs", None) is not None or getattr(args, "pricing", None):
+        print(REMOVED_COST_FLAGS_NOTE, file=sys.stderr)
+
+    try:
+        config = load_config(getattr(args, "config", None))
+        if getattr(args, "ignore", None):
+            config.ignore |= parse_rule_list(args.ignore)
+    except ConfigError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
 
     if len(target_paths) <= 5:
         print(f"Scanning: {', '.join(str(p) for p in target_paths)}")
     else:
         print(f"Scanning: {len(target_paths)} paths")
-    print(f"Estimated runs/month: {args.runs:,}")
+    if config.source:
+        print(f"Settings: {config.source}")
     print()
 
     # Display paths are relative to the scanned directory (single dir) or the CWD.
@@ -184,9 +187,8 @@ def _handle_scan(args) -> int:
     else:
         scan_root = Path.cwd()
 
-    all_findings = []
-    for target_path in target_paths:
-        all_findings.extend(scan_path(str(target_path)))
+    files, excluded = _collect_files(target_paths, config)
+    all_findings, ignored = _scan_files(files, config)
 
     print(f"Found {len(all_findings)} cost leak findings")
 
@@ -202,7 +204,7 @@ def _handle_scan(args) -> int:
         except ValueError:
             pass  # outside scan_root: keep as given
 
-    findings, cost_summary = estimate_costs(all_findings, runs_per_month=args.runs, assumptions=assumptions)
+    findings = all_findings
 
     patches = []
     fix = getattr(args, "fix", False) and not getattr(args, "no_ai", False)
@@ -211,15 +213,14 @@ def _handle_scan(args) -> int:
         patches = asyncio.run(_generate_patches_async(findings_by_source, args.model))
         print(f"Generated {len(patches)} patches")
 
-    scanned_files = len({p.resolve() for t in target_paths for p in iter_python_files(t)})
     report = ScanReport(
-        scanned_files=scanned_files,
+        scanned_files=len(files),
         findings=findings,
-        cost_summary=cost_summary,
+        ignored_findings=ignored,
         patches=patches,
     )
 
-    _print_summary_table(report)
+    _print_summary_table(report, excluded=excluded)
 
     # Like other linters, only write files when asked: --out, or --fix (whose patches
     # need somewhere to go).
@@ -241,6 +242,42 @@ def _handle_scan(args) -> int:
             print(f"FAIL: {len(high_findings)} high-severity findings detected")
             return 1
     return 0
+
+
+def _collect_files(target_paths: list[Path], config: Config) -> tuple[list[Path], int]:
+    """Python files to scan (each once) and how many the config's `exclude` skipped."""
+    files: list[Path] = []
+    seen: set[Path] = set()
+    excluded = 0
+    for target in target_paths:
+        for path in iter_python_files(target):
+            key = path.resolve()
+            if key in seen:
+                continue
+            seen.add(key)
+            if config.is_excluded(path):
+                excluded += 1
+                continue
+            files.append(path)
+    return files, excluded
+
+
+def _scan_files(files: list[Path], config: Config) -> tuple[list, int]:
+    """Findings for the files, minus ignored rules, and how many were ignored."""
+    findings, ignored = [], 0
+    for path in files:
+        try:
+            source = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue  # unreadable file; keep scanning the rest
+        kept, silenced = scan_source_counted(source, str(path))
+        ignored += silenced
+        for finding in kept:
+            if finding.rule_id in config.ignore:
+                ignored += 1
+            else:
+                findings.append(finding)
+    return findings, ignored
 
 
 async def _generate_patches_async(findings_by_source: dict[str, list], model: str | None):
@@ -278,14 +315,18 @@ def _patch_output_stem(display_path: str) -> str:
     return "__".join(parts) or "patch"
 
 
-def _print_summary_table(report: ScanReport):
-    """Print a readable summary table to console."""
+def _print_summary_table(report: ScanReport, excluded: int = 0):
+    """Print the findings table and the details of each finding."""
     print("=" * TABLE_WIDTH)
     print("COSTLINT SCAN RESULTS")
     print("=" * TABLE_WIDTH)
     print()
     print(f"Scanned Files: {report.scanned_files}")
+    if excluded:
+        print(f"Excluded by settings: {excluded} file(s)")
     print(f"Findings: {len(report.findings)}")
+    if report.ignored_findings:
+        print(f"Ignored: {report.ignored_findings} (costlint: ignore comments or the ignore setting)")
     print()
 
     if not report.findings:
@@ -296,7 +337,7 @@ def _print_summary_table(report: ScanReport):
     file_width = min(max(max(len(f.file_path) for f in report.findings), 15), 40)
     print("COST LEAK FINDINGS:")
     print("-" * TABLE_WIDTH)
-    print(f"{'Rule':<7} {'Severity':<8} {'Line':<6} {'File':<{file_width}} {'Title':<28} {'Waste/mo':>10}")
+    print(f"{'Rule':<7} {'Severity':<8} {'Line':<6} {'File':<{file_width}} {'Title'}")
     print("-" * TABLE_WIDTH)
 
     badges = {"high": "[HIGH]", "medium": "[MED]", "low": "[LOW]"}
@@ -304,18 +345,22 @@ def _print_summary_table(report: ScanReport):
         file_path = f.file_path if len(f.file_path) <= file_width else "..." + f.file_path[-(file_width - 3):]
         print(
             f"{f.rule_id:<7} {badges.get(f.severity, '[?]'):<8} {f.line_number:<6} "
-            f"{file_path:<{file_width}} {f.title[:28]:<28} ${f.estimated_monthly_waste_usd:>9.2f}"
+            f"{file_path:<{file_width}} {f.title}"
         )
 
-    s = report.cost_summary
     print()
     print("=" * TABLE_WIDTH)
-    print("ESTIMATED COST OF DETECTED LEAKS (per month)")
+    print("DETAILS")
     print("=" * TABLE_WIDTH)
-    print(f"Estimated waste:           ${s.estimated_monthly_waste_usd:>10.2f}")
-    print(f"Recoverable with fixes:    ${s.estimated_monthly_recoverable_usd:>10.2f}  ({s.recoverable_percentage:.1f}%)")
-    print(f"Remaining after fixes:     ${s.estimated_monthly_residual_usd:>10.2f}")
-    print(ILLUSTRATIVE_NOTE)
+    for f in report.findings:
+        print()
+        print(f"{f.rule_id}  {f.file_path}:{f.line_number}  {f.title}")
+        print(f"  Why:  {f.explanation}")
+        for label, value in f.facts.items():
+            print(f"  {label}: {value}")
+        print(f"  Fix:  {f.recommended_fix}")
+    print()
+    print("Silence a false alarm with `# costlint: ignore[RULE]` on the reported line.")
     print("=" * TABLE_WIDTH)
 
 
@@ -340,6 +385,11 @@ def _md_cell(text: str) -> str:
     return str(text).replace("\\", "\\\\").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
 
 
+def _md_inline(text: str) -> str:
+    """Make text safe inside an inline code span."""
+    return str(text).replace("`", "'").replace("\r", " ").replace("\n", " ")
+
+
 def _generate_pr_comment(report: ScanReport) -> str:
     """Generate a GitHub PR comment in markdown."""
     comment = "## CostLint Analysis Results\n\n"
@@ -348,32 +398,32 @@ def _generate_pr_comment(report: ScanReport) -> str:
         comment += f"✓ No cost leaks detected in {report.scanned_files} scanned file(s).\n"
         return comment
 
-    s = report.cost_summary
-    comment += f"**Findings:** {len(report.findings)} cost leak(s) detected\n\n"
-
-    comment += "### Estimated Cost of Detected Leaks\n\n"
-    comment += "| Metric | Per month |\n"
-    comment += "|--------|-----------|\n"
-    comment += f"| Estimated waste | ${s.estimated_monthly_waste_usd:,.2f} |\n"
-    comment += f"| Recoverable with fixes | ${s.estimated_monthly_recoverable_usd:,.2f} ({s.recoverable_percentage:.1f}%) |\n"
-    comment += f"| Remaining after fixes | ${s.estimated_monthly_residual_usd:,.2f} |\n"
-    comment += f"\n<sub>{ILLUSTRATIVE_NOTE} Assumes {s.runs_per_month:,} runs/month.</sub>\n\n"
+    comment += f"**Findings:** {len(report.findings)} cost leak(s) detected"
+    if report.ignored_findings:
+        comment += f" ({report.ignored_findings} ignored)"
+    comment += "\n\n"
 
     comment += "### Detected Issues\n\n"
-    comment += "| File | Rule | Severity | Line | Title | Waste/mo | Fix |\n"
-    comment += "|------|------|----------|------|-------|----------|-----|\n"
+    comment += "| File | Rule | Severity | Line | Title |\n"
+    comment += "|------|------|----------|------|-------|\n"
     severity_label = {"high": "HIGH", "medium": "MED", "low": "LOW"}
     for f in report.findings:
         comment += (
             f"| `{_md_cell(f.file_path)}` | {f.rule_id} | {severity_label.get(f.severity, '?')} | "
-            f"{f.line_number} | {_md_cell(f.title)} | ${f.estimated_monthly_waste_usd:,.2f} | "
-            f"{_md_cell(f.recommended_fix)} |\n"
+            f"{f.line_number} | {_md_cell(f.title)} |\n"
         )
 
-    comment += "\n### Recommendations\n\n"
+    comment += "\n### Details\n\n"
     for f in report.findings:
-        comment += f"- **{f.rule_id}** (`{f.file_path}`, line {f.line_number}): {f.explanation}\n"
+        comment += f"- **{f.rule_id}** (`{_md_inline(f.file_path)}`, line {f.line_number}): {f.explanation}\n"
+        for label, value in f.facts.items():
+            comment += f"  - {label}: `{_md_inline(value)}`\n"
         comment += f"  - Fix: {f.recommended_fix}\n"
+
+    comment += (
+        "\n<sub>CostLint reports what it finds in the code; it doesn't estimate dollar amounts. "
+        "False alarm? Add `# costlint: ignore[RULE]` to the reported line.</sub>\n"
+    )
 
     comment += "\n---\n"
     comment += "*CostLint — Pre-merge AI token cost & loop safety linter*\n"
