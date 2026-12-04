@@ -6,6 +6,7 @@ import os
 import re
 import string
 import tokenize
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -183,6 +184,8 @@ ALL_RULES = "*"
 def _ignore_comments(source_code: str) -> dict[int, set[str]]:
     """Map line number -> rule ids silenced by a `# costlint: ignore` comment on that line."""
     ignores: dict[int, set[str]] = {}
+    if "costlint" not in source_code.lower():
+        return ignores  # no ignore comments possible; skip tokenizing (slow on huge files)
     try:
         tokens = list(tokenize.generate_tokens(io.StringIO(source_code).readline))
     except (tokenize.TokenError, SyntaxError):
@@ -219,6 +222,14 @@ def _short(node: ast.AST, limit: int = 80) -> str:
     except Exception:  # pragma: no cover - ast.unparse handles every parsed node
         return "?"
     return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _printable(text: str) -> str:
+    """Escape control and other non-printable characters, e.g. an ANSI escape becomes the
+    four visible characters backslash, x, 1, b."""
+    if text.isprintable():
+        return text
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in text)
 
 
 def _approx_tokens(chars: int) -> str:
@@ -369,13 +380,22 @@ def scan_source(source_code: str, file_path: str = "<input>") -> list[Finding]:
 
 def scan_source_counted(source_code: str, file_path: str = "<input>") -> tuple[list[Finding], int]:
     """Like scan_source, but also returns how many findings `# costlint: ignore` silenced."""
+    # A UTF-8 byte-order mark (added by some Windows editors) is not valid Python source
+    # text once decoded; without this, such files would silently produce no findings.
+    source_code = source_code.removeprefix("\ufeff")
     try:
-        tree = ast.parse(source_code)
-    except (SyntaxError, ValueError):  # ValueError: source contains NUL bytes
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # SyntaxWarnings about the scanned code
+            tree = ast.parse(source_code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        # ValueError: NUL bytes. RecursionError/MemoryError: pathologically deep nesting.
         return [], 0
 
     scanner = _CostLeakScanner(source_code, file_path, tree)
-    scanner.visit(tree)
+    try:
+        scanner.visit(tree)
+    except RecursionError:
+        return [], 0  # nesting too deep for the rule helpers; skip the file rather than crash
     findings = sorted(scanner.findings, key=lambda f: (f.line_number, f.rule_id))
     ignores = _ignore_comments(source_code)
     kept = [f for f in findings if not _is_ignored(f, ignores)]
@@ -387,7 +407,7 @@ def scan_path(target_path: str) -> list[Finding]:
     findings: list[Finding] = []
     for file_path in iter_python_files(target_path):
         try:
-            source_code = file_path.read_text(encoding="utf-8", errors="replace")
+            source_code = file_path.read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             continue  # unreadable file; keep scanning the rest
         findings.extend(scan_source(source_code, str(file_path)))
@@ -426,12 +446,15 @@ class _CostLeakScanner(ast.NodeVisitor):
         # calling e.g. `classify_ticket()` is recognised as an LLM loop.
         self.local_llm_functions: set[str] = set()
         funcs = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        # Calls made directly in each function, computed once (the fixpoints below re-check
+        # functions several times; generated files can have thousands of them).
+        func_calls = {id(f): [n for n in _walk_shallow(f) if isinstance(n, ast.Call)] for f in funcs}
         changed = True
         while changed:
             changed = False
             for func in funcs:
                 if func.name not in self.local_llm_functions and any(
-                    isinstance(n, ast.Call) and self._is_llm_call(n) for n in _walk_shallow(func)
+                    self._is_llm_call(n) for n in func_calls[id(func)]
                 ):
                     self.local_llm_functions.add(func.name)
                     changed = True
@@ -461,7 +484,7 @@ class _CostLeakScanner(ast.NodeVisitor):
             changed = False
             for func in funcs:
                 if func.name not in self.local_input_functions and any(
-                    isinstance(n, ast.Call) and self._waits_for_input(n) for n in _walk_shallow(func)
+                    self._waits_for_input(n) for n in func_calls[id(func)]
                 ):
                     self.local_input_functions.add(func.name)
                     changed = True
@@ -1102,7 +1125,7 @@ class _CostLeakScanner(ast.NodeVisitor):
                     self._add(
                         "CL004", "Over-Provisioned Flagship Model in Lightweight Function", "medium", value,
                         function_name=func.name,
-                        explanation=f"Function '{func.name}' is lightweight but uses expensive model '{model}'.",
+                        explanation=f"Function '{func.name}' is lightweight but uses a flagship (most expensive) model.",
                         fix=(
                             "If the task works on a smaller model, switch to the provider's small tier "
                             "(a Haiku-, mini- or Flash-class model) and check the output quality."
@@ -1144,7 +1167,7 @@ class _CostLeakScanner(ast.NodeVisitor):
                 snippet=self._get_snippet(node),
                 explanation=explanation,
                 recommended_fix=fix,
-                facts=facts or {},
+                facts={label: _printable(value) for label, value in (facts or {}).items()},
                 metadata=metadata or {},
             )
         )

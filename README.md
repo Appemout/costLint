@@ -251,7 +251,7 @@ To actually block merging, mark the check as **required** in your branch protect
 | `upload-sarif` | `false` | Upload findings to GitHub code scanning (Security tab). Needs `security-events: write` in the workflow's `permissions` |
 | `python-version` | `3.12` | Python used to run CostLint |
 
-The action reads `[tool.costlint]` from your repository's `pyproject.toml` (including `baseline`) and honours `# costlint: ignore` comments. The old `runs-per-month` input is ignored.
+The action reads `[tool.costlint]` from your repository's `pyproject.toml` (including `baseline`) and honours `# costlint: ignore` comments. These come from the PR's own branch, so a PR can silence its own findings by adding an ignore comment, an `ignore` rule or baseline entries, just as it could with any linter's suppressions. Review changes to them like any other code; a CODEOWNERS entry for `pyproject.toml` and the baseline file helps. The old `runs-per-month` input is ignored.
 
 Outputs: `findings`, `high-findings`, `report-dir` (contains `report.json`, `pr_comment.md` and `costlint.sarif`), `sarif-file`. Fork PRs get a read-only token, so the comment is skipped with a warning; the check still runs. To comment on fork PRs too, copy [`costlint-comment.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/costlint-comment.yml).
 
