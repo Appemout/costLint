@@ -2,6 +2,68 @@
 
 CostLint's rules are heuristics, so we measured them on real code rather than only on unit tests. This page records how, what we found, what we fixed, and the numbers, including the unflattering ones.
 
+## 0.4.0: blind rounds 4 and 5 (2026-12-04)
+
+Same method as below: scan repositories CostLint had never been tuned on, open every finding, and judge it. Findings were judged by Claude (the AI that helped build CostLint), not by an independent human reviewer, so treat the numbers as a careful self-assessment.
+
+| Round | Repos | Python files | Findings | Correct | Precision |
+|-------|------:|------------:|---------:|--------:|----------:|
+| 4 (before its fixes) | 15 | 8,976 | 255 | 122 | **48%** |
+| 5 (after round-4 fixes, before its own) | 14 | 8,789 | 93 | 90 | **97%** |
+| All 62 repos, final code | 62 | 34,073 | 278 | 277 | 99.6%\* |
+
+\* Measured on repos whose false alarms were then fixed, so it's an upper bound. Round 5 is the honest figure for code CostLint hasn't seen. The one remaining false alarm (graphrag) is a connectivity check whose limit may be set on the model object in another file.
+
+**Round 4 repos:** litellm, google/adk-python, instructor, skyvern, vanna, langroid, graphrag, OpenHands, Qwen-Agent, simonw/llm, marvin, storm, gpt-pilot, crewAI-examples, XAgent.
+**Round 5 repos:** agentops, GoogleCloudPlatform/generative-ai, livekit/agents, pipecat, promptflow, Verba, dify, ragflow, quivr, LaVague, langfuse-python, chainlit, AgentGPT, JARVIS.
+
+**Why round 4 was low:** 103 of the 133 false alarms were inside litellm, and 24 inside Google ADK. Both are LLM libraries whose internal calls forward the caller's output limit in a parameter bundle (`optional_params=`, `data=`) or a request object (`generate_content_async(llm_request)`). CostLint only looked at the call's own arguments.
+
+**Per rule, round 5 (blind):**
+
+| Rule | Findings | Correct |
+|------|---------:|--------:|
+| CL003 missing output limit | 88 | 88 |
+| CL002 prompt cache | 2 | 2 |
+| CL001 unbounded loop | 3 | 0 |
+
+**CL001 is the weakest rule.** Across rounds 4 and 5 it was wrong 9 times out of 9: each time a loop called something whose *name* looked like an LLM call but wasn't (`get_llm_router()`, `generate_table()`, `generate_gradient_frame()`, an IPC `client.send()`), or the loop was paced by a deadline, an input stream or a user prompt. Each case is fixed, but review CL001 findings before acting on them.
+
+### What changed (each with a regression test)
+
+| Pattern | Fix |
+|---|---|
+| Limit forwarded in `optional_params=`, `data=`, `request_params=`, ... or a request object | CL003 skips the call (flag constants such as `drop_params=True` don't count) |
+| Test doubles: `mock_response=`, `mock_model.generate_content_async(...)` | CL003 skips them |
+| `start_chat()` outside Gemini code, or a chat whose `send_message()` passes a config | CL003 skips it |
+| **Missed:** inline `config=GenerateContentConfig(...)` or `config={...}` without `max_output_tokens` | CL003 now flags it (8 new correct findings in the old repos and round 4) |
+| Getter/setup names and non-LLM nouns (`get_llm_router`, `prepare_..._llm_runtime`, `generate_table`, `..._frame`) | Not counted as LLM calls |
+| Deadline checks (`timeout`, `deadline`, `expir...`) | Count as a loop bound |
+| Loops reading an input stream, or prompt_toolkit's `prompt()` | Treated as paced (not runaway) |
+| A bare `client.send()/run()` | Counts only with LLM arguments (`model=`, `messages=`, `agent=`) |
+
+After the fixes, all 62 repos were rescanned. Every removed finding was one judged a false alarm, and no previously correct finding was lost.
+
+### Recall (missed problems), a first sample
+
+Precision only checks what CostLint reports. To estimate what it misses, we found LLM calls with a plain text search (independent of CostLint's rules) in the round-4 repos and judged a random sample of 40:
+
+- 18 calls had no output limit: CostLint flagged all 18.
+- 10 had a limit, or weren't generation calls (a mock, an HTML template, `threads.messages.create`): correctly not flagged.
+- 12 forwarded `**kwargs`: whether a limit is passed can't be seen in the code, so CostLint doesn't flag them.
+
+This sample is small, and it was taken after the round-4 fixes, so it's optimistic. Recall for CL001 and CL002 hasn't been measured.
+
+### Robustness
+
+- Fuzzing over the CPython standard library and installed packages (7,028 files): no crashes.
+- Fixed: a UTF-8 byte-order mark (common from Windows editors) made a file silently produce no findings; pathological nesting (a 50,000-term string concatenation) crashed the scan; SyntaxWarnings about the scanned code leaked into the output.
+- Speed: about 30 files/second on large repos (litellm, 3,763 files, about 2 minutes). The slowest single file, a 5.8 MB generated module, takes about 10 seconds.
+
+---
+
+## 0.3.0: initial run and blind rounds 1 to 3
+
 **Date:** 2026-11-30 · **Version:** 0.3.0 (0.2.0 plus the fixes below)
 
 ## Method
