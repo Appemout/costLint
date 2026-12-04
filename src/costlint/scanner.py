@@ -5,6 +5,7 @@ import io
 import os
 import re
 import string
+import threading
 import tokenize
 import warnings
 from collections.abc import Iterator
@@ -370,6 +371,46 @@ def iter_python_files(target_path: str | Path) -> Iterator[Path]:
             yield Path(root) / name
 
 
+# Python 3.10/3.11 build the AST recursively in C with no depth check, so a pathological
+# expression (e.g. a 50,000-term string concatenation) overflows the C stack and kills the
+# process, which no `except` can catch. Parsing in a thread with a large stack avoids it
+# (tested to 1,000,000 terms); 3.12+ raise RecursionError instead, which we catch.
+PARSE_STACK_BYTES = 64 * 1024 * 1024
+# Below this size a file can't nest deeply enough to overflow the default stack.
+PARSE_IN_THREAD_ABOVE = 50_000
+
+
+def _parse(source_code: str) -> ast.Module:
+    def parse() -> ast.Module:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # SyntaxWarnings about the scanned code
+            return ast.parse(source_code)
+
+    if len(source_code) < PARSE_IN_THREAD_ABOVE:
+        return parse()
+    result: dict = {}
+
+    def run() -> None:
+        try:
+            result["tree"] = parse()
+        except Exception as e:  # re-raised in the caller's thread (RecursionError and MemoryError are Exceptions)
+            result["error"] = e
+
+    try:
+        previous = threading.stack_size(PARSE_STACK_BYTES)
+    except (ValueError, RuntimeError):  # platform refuses the size: parse inline
+        return parse()
+    try:
+        worker = threading.Thread(target=run, name="costlint-parse", daemon=True)
+        worker.start()
+    finally:
+        threading.stack_size(previous)
+    worker.join()
+    if "error" in result:
+        raise result["error"]
+    return result["tree"]
+
+
 def scan_source(source_code: str, file_path: str = "<input>") -> list[Finding]:
     """Scan Python source code for cost leaks. Returns [] for code that doesn't parse.
 
@@ -384,15 +425,13 @@ def scan_source_counted(source_code: str, file_path: str = "<input>") -> tuple[l
     # text once decoded; without this, such files would silently produce no findings.
     source_code = source_code.removeprefix("\ufeff")
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")  # SyntaxWarnings about the scanned code
-            tree = ast.parse(source_code)
+        tree = _parse(source_code)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         # ValueError: NUL bytes. RecursionError/MemoryError: pathologically deep nesting.
         return [], 0
 
-    scanner = _CostLeakScanner(source_code, file_path, tree)
     try:
+        scanner = _CostLeakScanner(source_code, file_path, tree)
         scanner.visit(tree)
     except RecursionError:
         return [], 0  # nesting too deep for the rule helpers; skip the file rather than crash
