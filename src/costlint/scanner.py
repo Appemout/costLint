@@ -393,7 +393,7 @@ def _parse(source_code: str) -> ast.Module:
     def run() -> None:
         try:
             result["tree"] = parse()
-        except BaseException as e:  # re-raised in the caller's thread
+        except Exception as e:  # re-raised in the caller's thread (RecursionError and MemoryError are Exceptions)
             result["error"] = e
 
     try:
