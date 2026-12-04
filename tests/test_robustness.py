@@ -39,6 +39,16 @@ def test_pathological_sources_do_not_crash(source):
     assert scan_source(source) == []
 
 
+@pytest.mark.parametrize("terms", [50_000, 300_000])
+def test_huge_left_nested_expressions_do_not_kill_the_process(terms):
+    """Python 3.10/3.11 overflow the C stack while building such an AST (a fatal crash, not
+    an exception); CostLint parses big files in a large-stack thread. Found by the macOS and
+    Windows CI jobs."""
+    source = "s = " + " + ".join(["'a'"] * terms) + "\n" + CALL
+    findings = scan_source(source)
+    assert [f.rule_id for f in findings] in (["CL003"], [])  # [] if a rule helper recursed too deep
+
+
 def test_syntax_warnings_from_scanned_code_are_not_printed():
     with warnings.catch_warnings():
         warnings.simplefilter("error")  # any warning leaking out would raise here
