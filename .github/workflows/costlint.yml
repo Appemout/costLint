@@ -17,6 +17,7 @@ jobs:
     permissions:
       pull-requests: write  # GitHub downgrades this to read for fork PRs; see costlint-comment.yml
       contents: read
+      security-events: write  # upload-sarif (same-repo PRs only; forks get a read-only token)
 
     steps:
       - name: Checkout code
@@ -30,6 +31,7 @@ jobs:
         with:
           exclude: '^(tests/|samples/|src/costlint/data/)'  # the deliberately leaky demo agent
           fail-on-high: 'false'          # gated below, after the report is uploaded
+          upload-sarif: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
 
       # Fork PRs can't comment with their read-only token; costlint-comment.yml posts
       # the comment from this artifact instead.

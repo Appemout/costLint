@@ -6,6 +6,7 @@ import os
 import re
 import string
 import tokenize
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -74,7 +75,35 @@ UTILITY_FUNCS = {
     "hasattr", "getattr", "setattr", "id", "enumerate", "zip", "map", "filter", "sorted",
     "reversed", "range", "list", "dict", "set", "tuple", "print", "open",
 }
-TURN_GUARD_HINTS = ("max_turn", "max_step", "max_retri", "max_attempt", "max_iter", "iteration")
+TURN_GUARD_HINTS = (
+    "max_turn", "max_step", "max_retri", "max_attempt", "max_iter", "iteration",
+    # Time-based bounds: `if now >= deadline: break`
+    "timeout", "deadline", "expir", "time_limit", "end_time", "max_time", "max_wait", "max_dur",
+)
+# Bare function names that contain an LLM word but name a getter/setup step or a non-LLM
+# object, e.g. get_llm_router(), prepare_org_llm_runtime(), generate_table().
+NON_LLM_NAME_PREFIXES = {
+    "get", "set", "prepare", "load", "init", "setup", "create", "build", "make", "is", "has",
+    "register", "configure", "resolve", "reset", "close", "update",
+}
+NON_LLM_NAME_TOKENS = {
+    "router", "runtime", "config", "settings", "client", "table", "panel", "layout", "db",
+    "database", "cache", "key", "path", "url", "schema", "dir", "id", "frame", "token",
+}
+# Methods that a bare `client` object may have without being an LLM client (IPC, HTTP,
+# websocket). `client.send()` only counts when the chain also names an LLM.
+AMBIGUOUS_CLIENT_METHODS = {"send", "run", "arun", "execute", "ask", "stream", "kickoff"}
+# Keyword arguments that forward a bundle of request parameters (which may include the
+# output limit), e.g. litellm's handler.completion(..., optional_params=optional_params).
+FORWARDED_PARAM_NAMES = {
+    "data", "payload", "body", "request", "request_body", "options", "params", "kwargs", "settings",
+}
+FORWARDED_PARAM_SUFFIXES = ("_params", "_kwargs", "_options", "_config", "_settings")
+# Positional arguments that are a whole request object, e.g. ADK's
+# llm.generate_content_async(llm_request): the limit is in the request's config.
+REQUEST_ARG_TOKENS = {"request", "req"}
+# Test doubles: no real request is made.
+MOCK_TOKENS = {"mock", "fake", "dummy", "stub"}
 
 # --- Dynamic content detection (CL002) -------------------------------------------------
 
@@ -122,6 +151,7 @@ _PACKAGE_LIKE = re.compile(r"^(@[a-z0-9][\w.-]*/)?[a-z0-9][\w./-]*(@[\w.^~-]+)?$
 # A loop that blocks on user input runs at human speed, not as a runaway agent loop.
 USER_INPUT_CALLS = {
     "input", "raw_input", "getpass", "getpass.getpass", "sys.stdin.readline",
+    "prompt", "prompt_toolkit.prompt", "session.prompt", "questionary.text",
     "click.prompt", "typer.prompt", "ainput", "aioconsole.ainput",
 }
 USER_INPUT_METHODS = {"receive_text", "receive_json", "receive_bytes", "chat_input"}
@@ -136,6 +166,7 @@ USER_INPUT_NAME_HINTS = [
 PACED_METHODS = {"get", "poll"}
 PACED_SOURCE_TOKENS = {
     "queue", "inbox", "mailbox", "websocket", "ws", "socket", "channel", "consumer", "subscription",
+    "stream",
 }
 # Methods that block until a message/event arrives, on any object (`await transport.receive(box)`).
 BLOCKING_RECEIVE_METHODS = {"recv", "receive", "receive_message", "receive_messages", "recv_json"}
@@ -153,6 +184,8 @@ ALL_RULES = "*"
 def _ignore_comments(source_code: str) -> dict[int, set[str]]:
     """Map line number -> rule ids silenced by a `# costlint: ignore` comment on that line."""
     ignores: dict[int, set[str]] = {}
+    if "costlint" not in source_code.lower():
+        return ignores  # no ignore comments possible; skip tokenizing (slow on huge files)
     try:
         tokens = list(tokenize.generate_tokens(io.StringIO(source_code).readline))
     except (tokenize.TokenError, SyntaxError):
@@ -191,6 +224,14 @@ def _short(node: ast.AST, limit: int = 80) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
+def _printable(text: str) -> str:
+    """Escape control and other non-printable characters, e.g. an ANSI escape becomes the
+    four visible characters backslash, x, 1, b."""
+    if text.isprintable():
+        return text
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in text)
+
+
 def _approx_tokens(chars: int) -> str:
     """Characters with a rough token count (about 4 characters per token in English)."""
     return f"{chars:,} characters (about {max(1, round(chars / 4)):,} tokens)"
@@ -203,6 +244,18 @@ def _tokens(name: str) -> set[str]:
         for tok in re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", part):
             out.add(tok.lower())
     return out
+
+
+def _name_suggests_llm_call(name: str) -> bool:
+    """classify_ticket() or ask_llm() suggest an LLM call; get_llm_router(),
+    prepare_llm_runtime() or generate_table() don't."""
+    words = [w.lower() for w in re.split(r"[._\-]+", name) if w]
+    toks = _tokens(name)
+    if not toks & LLM_NAME_TOKENS:
+        return False
+    if words and words[0] in NON_LLM_NAME_PREFIXES:
+        return False
+    return not toks & NON_LLM_NAME_TOKENS
 
 
 def _is_browser_mcp_server(value: str) -> bool:
@@ -246,6 +299,24 @@ def _is_completion_endpoint(node: ast.Call) -> bool:
         return False
     unpacks_kwargs = any(k.arg is None for k in node.keywords)
     return bool(kwargs & LLM_REQUEST_KWARGS) or unpacks_kwargs or (not kwargs and bool(node.args))
+
+
+def _config_may_set_limit(value: ast.expr) -> bool:
+    """For config=/generation_config=: False only for an inline config that visibly has no
+    output limit, e.g. GenerateContentConfig(temperature=0) or {"temperature": 0}."""
+    if isinstance(value, ast.Call) and _full_name(value.func).rsplit(".", 1)[-1].endswith("Config"):
+        return any(
+            k.arg is None or "max_token" in k.arg.lower() or "max_output" in k.arg.lower()
+            for k in value.keywords
+        ) or bool(value.args)
+    if isinstance(value, ast.Dict):
+        for key in value.keys:
+            if key is None or not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+                return True  # **spread or computed key
+            if "max_token" in key.value.lower() or "max_output" in key.value.lower():
+                return True
+        return False
+    return True  # a variable or helper call: can't see inside
 
 
 def _full_name(node: ast.expr) -> str:
@@ -309,13 +380,22 @@ def scan_source(source_code: str, file_path: str = "<input>") -> list[Finding]:
 
 def scan_source_counted(source_code: str, file_path: str = "<input>") -> tuple[list[Finding], int]:
     """Like scan_source, but also returns how many findings `# costlint: ignore` silenced."""
+    # A UTF-8 byte-order mark (added by some Windows editors) is not valid Python source
+    # text once decoded; without this, such files would silently produce no findings.
+    source_code = source_code.removeprefix("\ufeff")
     try:
-        tree = ast.parse(source_code)
-    except (SyntaxError, ValueError):  # ValueError: source contains NUL bytes
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # SyntaxWarnings about the scanned code
+            tree = ast.parse(source_code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        # ValueError: NUL bytes. RecursionError/MemoryError: pathologically deep nesting.
         return [], 0
 
     scanner = _CostLeakScanner(source_code, file_path, tree)
-    scanner.visit(tree)
+    try:
+        scanner.visit(tree)
+    except RecursionError:
+        return [], 0  # nesting too deep for the rule helpers; skip the file rather than crash
     findings = sorted(scanner.findings, key=lambda f: (f.line_number, f.rule_id))
     ignores = _ignore_comments(source_code)
     kept = [f for f in findings if not _is_ignored(f, ignores)]
@@ -327,7 +407,7 @@ def scan_path(target_path: str) -> list[Finding]:
     findings: list[Finding] = []
     for file_path in iter_python_files(target_path):
         try:
-            source_code = file_path.read_text(encoding="utf-8", errors="replace")
+            source_code = file_path.read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             continue  # unreadable file; keep scanning the rest
         findings.extend(scan_source(source_code, str(file_path)))
@@ -366,15 +446,28 @@ class _CostLeakScanner(ast.NodeVisitor):
         # calling e.g. `classify_ticket()` is recognised as an LLM loop.
         self.local_llm_functions: set[str] = set()
         funcs = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        # Calls made directly in each function, computed once (the fixpoints below re-check
+        # functions several times; generated files can have thousands of them).
+        func_calls = {id(f): [n for n in _walk_shallow(f) if isinstance(n, ast.Call)] for f in funcs}
         changed = True
         while changed:
             changed = False
             for func in funcs:
                 if func.name not in self.local_llm_functions and any(
-                    isinstance(n, ast.Call) and self._is_llm_call(n) for n in _walk_shallow(func)
+                    self._is_llm_call(n) for n in func_calls[id(func)]
                 ):
                     self.local_llm_functions.add(func.name)
                     changed = True
+
+        # start_chat() is only a Gemini chat factory in files that use Gemini/Vertex, and its
+        # limit can also be passed per message: chat.send_message(..., generation_config=...).
+        self.uses_gemini_sdk = bool(re.search(r"generativeai|vertexai|GenerativeModel", source_code))
+        self.send_message_configured = any(
+            isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and n.func.attr.startswith("send_message")
+            and any(k.arg in ("generation_config", "config") or k.arg is None for k in n.keywords)
+            for n in ast.walk(tree)
+        )
 
         # Gemini's legacy SDK sets the output limit on the model object:
         # genai.GenerativeModel(name, generation_config={"max_output_tokens": ...}).
@@ -391,7 +484,7 @@ class _CostLeakScanner(ast.NodeVisitor):
             changed = False
             for func in funcs:
                 if func.name not in self.local_input_functions and any(
-                    isinstance(n, ast.Call) and self._waits_for_input(n) for n in _walk_shallow(func)
+                    self._waits_for_input(n) for n in func_calls[id(func)]
                 ):
                     self.local_input_functions.add(func.name)
                     changed = True
@@ -454,7 +547,7 @@ class _CostLeakScanner(ast.NodeVisitor):
                 )
 
         if self._is_llm_completion_call(node) and not self._has_max_tokens_kwarg(node) \
-                and not self._capped_by_model_config(node):
+                and not self._capped_by_model_config(node) and not self._limit_may_come_from_elsewhere(node):
             self._add(
                 "CL003", "Missing Output Token Limit", "medium", node,
                 explanation=(
@@ -717,14 +810,20 @@ class _CostLeakScanner(ast.NodeVisitor):
                 chain_tokens = _tokens(full.rsplit(".", 1)[0]) if "." in full else set()
                 if chain_tokens & NON_LLM_TOKENS:
                     return False
-                return bool(chain_tokens & LLM_OBJECT_TOKENS)
+                llm_tokens = chain_tokens & LLM_OBJECT_TOKENS
+                if llm_tokens == {"client"} and func.attr.lower() in AMBIGUOUS_CLIENT_METHODS:
+                    # self._client.send(request) is IPC/HTTP; client.run(agent=..., messages=...)
+                    # (OpenAI Swarm) is a model call.
+                    kwargs = {k.arg for k in node.keywords if k.arg}
+                    return bool(kwargs & (LLM_REQUEST_KWARGS | {"agent"}))
+                return bool(llm_tokens)
             return False
         if isinstance(func, ast.Name):
             if _is_completion_endpoint(node) or func.id in self.local_llm_functions:
                 return True
             if func.id.lower() in UTILITY_FUNCS:
                 return False
-            return bool(_tokens(func.id) & LLM_NAME_TOKENS)
+            return _name_suggests_llm_call(func.id)
         return False
 
     # ------------------------------------------------------------------ CL002
@@ -929,6 +1028,33 @@ class _CostLeakScanner(ast.NodeVisitor):
     def _is_llm_completion_call(node: ast.Call) -> bool:
         return _is_completion_endpoint(node)
 
+    def _limit_may_come_from_elsewhere(self, node: ast.Call) -> bool:
+        """True if the call can't be judged from its own arguments: it forwards a bundle of
+        request parameters or a request object, it's a test double, or it's a start_chat()
+        that isn't a Gemini chat or whose messages carry the limit."""
+        for keyword in node.keywords:
+            if keyword.arg is None:
+                continue
+            arg = keyword.arg.lower()
+            # drop_params=True is a flag, not a bundle of parameters
+            forwards = not isinstance(keyword.value, ast.Constant)
+            if forwards and (arg in FORWARDED_PARAM_NAMES or arg.endswith(FORWARDED_PARAM_SUFFIXES)):
+                return True
+            if arg == "mock_response":
+                return True
+        for arg in node.args:
+            if isinstance(arg, (ast.Name, ast.Attribute)) and \
+                    _tokens(_full_name(arg).rsplit(".", 1)[-1]) & REQUEST_ARG_TOKENS:
+                return True
+        if isinstance(node.func, ast.Attribute):
+            if _tokens(_full_name(node.func.value)) & MOCK_TOKENS:
+                return True
+            if node.func.attr in GEMINI_CHAT_FACTORIES and (
+                not self.uses_gemini_sdk or self.send_message_configured
+            ):
+                return True
+        return False
+
     def _capped_by_model_config(self, node: ast.Call) -> bool:
         return (
             self.model_level_output_limit and isinstance(node.func, ast.Attribute)
@@ -961,7 +1087,7 @@ class _CostLeakScanner(ast.NodeVisitor):
             arg = keyword.arg.lower()
             if any(x in arg for x in ("max_token", "max_output", "max_completion")):
                 return True
-            if arg in ("config", "generation_config"):
+            if arg in ("config", "generation_config") and _config_may_set_limit(keyword.value):
                 return True
         return False
 
@@ -999,7 +1125,7 @@ class _CostLeakScanner(ast.NodeVisitor):
                     self._add(
                         "CL004", "Over-Provisioned Flagship Model in Lightweight Function", "medium", value,
                         function_name=func.name,
-                        explanation=f"Function '{func.name}' is lightweight but uses expensive model '{model}'.",
+                        explanation=f"Function '{func.name}' is lightweight but uses a flagship (most expensive) model.",
                         fix=(
                             "If the task works on a smaller model, switch to the provider's small tier "
                             "(a Haiku-, mini- or Flash-class model) and check the output quality."
@@ -1041,7 +1167,7 @@ class _CostLeakScanner(ast.NodeVisitor):
                 snippet=self._get_snippet(node),
                 explanation=explanation,
                 recommended_fix=fix,
-                facts=facts or {},
+                facts={label: _printable(value) for label, value in (facts or {}).items()},
                 metadata=metadata or {},
             )
         )

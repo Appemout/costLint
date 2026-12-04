@@ -316,7 +316,7 @@ def _scan_files(files: list[Path], config: Config) -> tuple[list, int]:
     findings, ignored = [], 0
     for path in files:
         try:
-            source = path.read_text(encoding="utf-8", errors="replace")
+            source = path.read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             continue  # unreadable file; keep scanning the rest
         kept, silenced = scan_source_counted(source, str(path))
@@ -464,7 +464,7 @@ def _generate_pr_comment(report: ScanReport) -> str:
     severity_label = {"high": "HIGH", "medium": "MED", "low": "LOW"}
     for f in report.findings:
         comment += (
-            f"| `{_md_cell(f.file_path)}` | {f.rule_id} | {severity_label.get(f.severity, '?')} | "
+            f"| `{_md_cell(_md_inline(f.file_path))}` | {f.rule_id} | {severity_label.get(f.severity, '?')} | "
             f"{f.line_number} | {_md_cell(f.title)} |\n"
         )
 

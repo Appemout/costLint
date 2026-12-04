@@ -24,7 +24,7 @@
 | **CL004** | 🟡 Medium | A flagship model (`opus`, `fable`, `o1`, `o3`, `gpt-4.5`, `gpt-5-pro`) in a lightweight function: one whose name says classify/route/tag/extract/parse/…, or one that is short (≤15 lines) with a single LLM call and no loops | If quality allows, use the provider's small tier (a Haiku-, mini- or Flash-class model) |
 | **CL005** | 🟢 Low | A browser-automation MCP server package or command (e.g. `@playwright/mcp`, `puppeteer-mcp-server`, `@modelcontextprotocol/server-puppeteer`, `chrome-devtools-mcp`), reported once per file. Informational: it can't tell whether the agent only reads pages | If pages are only read, use a plain HTTP fetch tool |
 
-All rules are heuristics. They are tuned to avoid noise, but they will sometimes miss leaks or flag intended code. See [real-world testing](https://github.com/Appemout/costLint/blob/main/docs/REAL_WORLD_TESTING.md) for results on 33 open-source agent repos (16,000+ files): about 60% precision on code it hadn't seen before, with every false alarm found fixed and covered by a regression test. CL003 was the most reliable rule (19 of 21 correct); review CL001 and CL002 findings before acting on them.
+All rules are heuristics. They are tuned to avoid noise, but they will sometimes miss leaks or flag intended code. See [real-world testing](https://github.com/Appemout/costLint/blob/main/docs/REAL_WORLD_TESTING.md) for results on 62 open-source AI repos (34,000+ files). On code it hadn't been tuned on, precision ranged from 48% (LLM libraries such as litellm, whose internal calls forward limits in parameter bundles) to 97% (the latest round: 90 of 93 findings correct). Every false alarm found was fixed and covered by a regression test. CL003 is the most reliable rule (88 of 88 in the latest round); CL001 is the weakest, so review its findings before acting on them.
 
 ---
 
@@ -251,7 +251,7 @@ To actually block merging, mark the check as **required** in your branch protect
 | `upload-sarif` | `false` | Upload findings to GitHub code scanning (Security tab). Needs `security-events: write` in the workflow's `permissions` |
 | `python-version` | `3.12` | Python used to run CostLint |
 
-The action reads `[tool.costlint]` from your repository's `pyproject.toml` (including `baseline`) and honours `# costlint: ignore` comments. The old `runs-per-month` input is ignored.
+The action reads `[tool.costlint]` from your repository's `pyproject.toml` (including `baseline`) and honours `# costlint: ignore` comments. These come from the PR's own branch, so a PR can silence its own findings by adding an ignore comment, an `ignore` rule or baseline entries, just as it could with any linter's suppressions. Review changes to them like any other code; a CODEOWNERS entry for `pyproject.toml` and the baseline file helps. The old `runs-per-month` input is ignored.
 
 Outputs: `findings`, `high-findings`, `report-dir` (contains `report.json`, `pr_comment.md` and `costlint.sarif`), `sarif-file`. Fork PRs get a read-only token, so the comment is skipped with a warning; the check still runs. To comment on fork PRs too, copy [`costlint-comment.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/costlint-comment.yml).
 
@@ -285,7 +285,7 @@ print(patch.unified_diff)
 
 ```bash
 pip install -e ".[dev]"
-pytest -q                 # 262 tests, all offline (the Copilot SDK is faked)
+pytest -q                 # 314 tests, all offline (the Copilot SDK is faked)
 python -m py_compile app.py src/costlint/app.py
 ```
 

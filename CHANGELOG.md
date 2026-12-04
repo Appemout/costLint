@@ -4,7 +4,7 @@
 
 **No more guessed dollar amounts.** The monthly "waste" figures were based on assumed traffic (25,000 runs/month for every finding) and assumed token counts, not on your usage. They were removed so that every number CostLint shows can be checked in the code. See [docs/COST_MODEL.md](https://github.com/Appemout/costLint/blob/main/docs/COST_MODEL.md).
 
-**Upgrading from 0.3.x:** the CLI, the action and existing workflows keep working. Code that reads `report.json` or uses the Python API needs updating: `cost_summary`, the per-finding dollar fields and `costlint.estimator` are gone, and findings have a new `facts` dict. Detection is unchanged: the 33 real-world test repos give the same 57 findings.
+**Upgrading from 0.3.x:** the CLI, the action and existing workflows keep working. Code that reads `report.json` or uses the Python API needs updating: `cost_summary`, the per-finding dollar fields and `costlint.estimator` are gone, and findings have a new `facts` dict. Detection is more accurate: see Accuracy below.
 
 **New**
 - **Facts on every finding.** Each finding lists what CostLint read in the code: the model, the call, the value that breaks the prompt cache and its position, the loop and how it can exit. Shown in the terminal, the PR comment, the web UI and `report.json` (`facts`).
@@ -15,6 +15,13 @@
 - **SARIF 2.1.0 output** with `--sarif FILE`, for GitHub code scanning and IDEs.
 - **GitHub Action:** findings appear as annotations on the PR's changed lines (`annotations`, on by default), and `upload-sarif: true` sends them to GitHub code scanning. New output `sarif-file`.
 - **pre-commit hook** (`id: costlint`): blocks commits with high-severity findings.
+
+**Accuracy (blind rounds 4 and 5, 29 new repos, see docs/REAL_WORLD_TESTING.md)**
+- Round 4 measured 48% precision, mostly false alarms inside LLM libraries (litellm, Google ADK) that forward the output limit in `optional_params=`, `data=` or a request object. CL003 now skips such calls, test doubles (`mock_response=`), and `start_chat()` outside Gemini code. Round 5, run after these fixes, measured 97% (90 of 93).
+- CL003 now catches an inline `config=GenerateContentConfig(...)` or `config={...}` without `max_output_tokens`, which it used to treat as limited.
+- CL001 no longer treats getters and non-LLM helpers (`get_llm_router()`, `generate_table()`, an IPC `client.send()`) as LLM calls, and accepts deadlines, input streams and `prompt()` as loop bounds.
+- Fixed: a file starting with a UTF-8 byte-order mark was silently skipped; deeply nested code could crash the scan; SyntaxWarnings about scanned code leaked into the output.
+- Output built from scanned code escapes control characters, and CL004's explanation no longer echoes the model string into PR comments.
 
 **Changed**
 - CL004's fix no longer names specific small models, which go out of date; it suggests the provider's small tier.
