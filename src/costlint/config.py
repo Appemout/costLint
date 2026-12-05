@@ -4,6 +4,9 @@
     exclude = ["examples", "scripts/*.py"]   # paths not to scan
     ignore = ["CL005"]                       # rules to turn off
     baseline = ".costlint-baseline.json"     # report only findings not in this file
+    llm-calls = ["think", "client.respond"]  # your own / new SDKs' LLM calls
+    flagship-models = ["gpt-7-titan"]        # expensive models CL004 should know about
+    output-limit-args = ["output_budget"]    # argument names that set an output limit
 
 CostLint uses the nearest pyproject.toml (from the current directory upwards) that has a
 `[tool.costlint]` table, or the file given with `--config`.
@@ -20,7 +23,7 @@ else:  # pragma: no cover - exercised on Python 3.10 only
     import tomli as tomllib
 
 RULE_IDS = ("CL001", "CL002", "CL003", "CL004", "CL005")
-KNOWN_KEYS = {"exclude", "ignore", "baseline"}
+KNOWN_KEYS = {"exclude", "ignore", "baseline", "llm-calls", "flagship-models", "output-limit-args"}
 
 
 class ConfigError(ValueError):
@@ -33,6 +36,9 @@ class Config:
     exclude: list[str] = field(default_factory=list)
     ignore: set[str] = field(default_factory=set)
     baseline: Path | None = None  # resolved against the config's directory
+    llm_calls: list[str] = field(default_factory=list)
+    flagship_models: list[str] = field(default_factory=list)
+    output_limit_args: list[str] = field(default_factory=list)
     source: Path | None = None  # the pyproject.toml the settings came from
 
     def is_excluded(self, path: str | Path) -> bool:
@@ -61,6 +67,17 @@ class Config:
             elif any(fnmatch.fnmatchcase(part, pattern) for part in parts):
                 return True
         return False
+
+
+def scan_options(config: "Config"):
+    """The scanner options a config asks for."""
+    from .scanner import ScanOptions
+
+    return ScanOptions(
+        llm_calls=config.llm_calls,
+        flagship_models=config.flagship_models,
+        output_limit_args=config.output_limit_args,
+    )
 
 
 def find_pyproject(start: Path | None = None) -> Path | None:
@@ -107,6 +124,9 @@ def load_config(path: str | Path | None = None, start: Path | None = None) -> Co
     return Config(
         root=root, exclude=exclude, ignore=ignore, source=source,
         baseline=root / baseline if baseline else None,
+        llm_calls=_string_list(table, "llm-calls", source),
+        flagship_models=_string_list(table, "flagship-models", source),
+        output_limit_args=_string_list(table, "output-limit-args", source),
     )
 
 

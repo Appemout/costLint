@@ -21,7 +21,7 @@
 | **CL001** | 🔴 High | A loop that calls an LLM/agent and can run forever: `while True`/`while 1`, `while not done` where `done` is never updated, or `for` over `itertools.count()`/`cycle()`, with no `max_turns`-style guard and either no `break`/`return`/`raise` or an `except` that swallows errors and retries (`except: continue`). Loops that wait on `input()`, a websocket or a work queue are human/work-paced and skipped | Bound the loop with a turn/attempt counter |
 | **CL002** | 🔴 High | A system prompt **built inside a function** (so per call) with per-request values (`datetime.now()`, `uuid4()`, `session_id`, …) in its **first 250 characters**: a `*system*`/`*instructions*` variable, a `system=`/`instructions=`/`system_instruction=` argument, or a `{"role": "system"}` message. This changes the cacheable prefix on every call. Module-level prompts (built once at import) and date-only values (`%Y-%m-%d`, `date.today()`, changing once a day) are not flagged | Keep the prompt prefix static; move dynamic values to the end or into the user message |
 | **CL003** | 🟡 Medium | Completion calls without `max_tokens`, `max_output_tokens`, `max_completion_tokens`, a `config=`/`generation_config=` object or `**kwargs`: OpenAI (`chat.completions.create`/`.parse`, `responses.create`, legacy `ChatCompletion.create`), Anthropic (`messages.create`), Gemini (`generate_content`, `chats.create`, `start_chat`), instructor, and LiteLLM (`completion`/`acompletion`) | Add an output limit sized to the expected reply |
-| **CL004** | 🟡 Medium | A flagship model (`opus`, `fable`, `o1`, `o3`, `gpt-4.5`, `gpt-5-pro`) in a lightweight function: one whose name says classify/route/tag/extract/parse/…, or one that is short (≤15 lines) with a single LLM call and no loops | If quality allows, use the provider's small tier (a Haiku-, mini- or Flash-class model) |
+| **CL004** | 🟡 Medium | A flagship model (`opus`, `fable`, `mythos`, `astra`, `o1`, `o3`, `gpt-4.5`, `gpt-*-pro`, `ultra`, plus your `flagship-models`) in a lightweight function: one whose name says classify/route/tag/extract/parse/…, or one that is short (≤15 lines) with a single LLM call and no loops | If quality allows, use the provider's small tier (a Haiku-, mini- or Flash-class model) |
 | **CL005** | 🟢 Low | A browser-automation MCP server package or command (e.g. `@playwright/mcp`, `puppeteer-mcp-server`, `@modelcontextprotocol/server-puppeteer`, `chrome-devtools-mcp`), reported once per file. Informational: it can't tell whether the agent only reads pages | If pages are only read, use a plain HTTP fetch tool |
 
 All rules are heuristics. They are tuned to avoid noise, but they will sometimes miss leaks or flag intended code. See [real-world testing](https://github.com/Appemout/costLint/blob/main/docs/REAL_WORLD_TESTING.md) for results on 62 open-source AI repos (34,000+ files). On code it hadn't been tuned on, precision ranged from 48% (LLM libraries such as litellm, whose internal calls forward limits in parameter bundles) to 97% (the latest round: 90 of 93 findings correct). Every false alarm found was fixed and covered by a regression test. CL003 is the most reliable rule (88 of 88 in the latest round); CL001 is the weakest, so review its findings before acting on them.
@@ -119,6 +119,23 @@ baseline = ".costlint-baseline.json"     # report only findings not in this file
 ```
 
 `exclude` patterns are relative to the `pyproject.toml`. A pattern without `/` (`examples`, `*_demo.py`) matches any folder or file name; one with `/` (`scripts/*.py`, `src/legacy`) matches from the project root. Excluded paths are skipped even when passed explicitly, as the GitHub Action does.
+
+### New SDKs, models and parameters
+
+CostLint knows the common LLM APIs: OpenAI and every OpenAI-compatible provider (DeepSeek, Groq, xAI, Mistral, ...), Anthropic, Gemini/Vertex, LiteLLM and instructor. It also recognises the usual output-limit spellings (`max_tokens`, `max_output_tokens`, `maxOutputTokens`, `max_completion_tokens`, `max_new_tokens`, `num_predict`, `max_gen_len`, ...).
+
+When a new SDK, an in-house wrapper or a new model isn't covered yet, teach CostLint in `pyproject.toml` instead of waiting for a release:
+
+```toml
+[tool.costlint]
+llm-calls = ["think", "client.respond"]  # calls that send a prompt to a model
+flagship-models = ["titan"]              # expensive models CL004 should know (name fragments)
+output-limit-args = ["output_budget"]    # argument names that set an output limit
+```
+
+- `llm-calls`: a method name (`think`) or a dotted suffix (`client.respond`, matched on whole name parts). Matching calls are checked by CL003 for an output limit, and count as LLM calls for CL001 and CL004.
+- `flagship-models`: plain text, matched case-insensitively anywhere in the model name.
+- `output-limit-args`: exact argument names, case-insensitive.
 
 ### Adopting CostLint in an existing project (baseline)
 
@@ -285,7 +302,7 @@ print(patch.unified_diff)
 
 ```bash
 pip install -e ".[dev]"
-pytest -q                 # 314 tests, all offline (the Copilot SDK is faked)
+pytest -q                 # 349 tests, all offline (the Copilot SDK is faked)
 python -m py_compile app.py src/costlint/app.py
 ```
 
