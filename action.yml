@@ -112,7 +112,7 @@ runs:
         import json, sys
         findings = json.load(open(sys.argv[1], encoding="utf-8"))["findings"]
         print(f"findings={len(findings)}")
-        print(f"high={sum(f['severity'] == 'high' for f in findings)}")
+        print(f"high={sum(f['severity'] == 'high' and f.get('blocking', True) for f in findings)}")
         PY
 
     - name: Annotate findings

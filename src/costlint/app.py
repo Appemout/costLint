@@ -160,6 +160,7 @@ def render_findings_list(findings: list[Finding]):
             with col1:
                 st.write(f"**Severity:** {format_severity_badge(finding.severity)}")
                 st.write(f"**Rule:** {finding.rule_id}")
+                st.write(f"**Confidence:** {finding.confidence}")
 
             with col2:
                 st.write(f"**Location:** Line {finding.line_number}")

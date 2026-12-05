@@ -2,7 +2,7 @@
 
 CostLint's rules are heuristics, so we measured them on real code rather than only on unit tests. This page records how, what we found, what we fixed, and the numbers, including the unflattering ones.
 
-## 0.4.0: blind rounds 4 and 5 (2026-12-04)
+## 0.4.0: blind rounds 4, 5 and 6 (2026-12-04/05)
 
 Same method as below: scan repositories CostLint had never been tuned on, open every finding, and judge it. Findings were judged by Claude (the AI that helped build CostLint), not by an independent human reviewer, so treat the numbers as a careful self-assessment.
 
@@ -10,24 +10,63 @@ Same method as below: scan repositories CostLint had never been tuned on, open e
 |-------|------:|------------:|---------:|--------:|----------:|
 | 4 (before its fixes) | 15 | 8,976 | 255 | 122 | **48%** |
 | 5 (after round-4 fixes, before its own) | 14 | 8,789 | 93 | 90 | **97%** |
-| All 62 repos, final code | 62 | 34,073 | 278 | 277 | 99.6%\* |
+| 6 (after round-5 fixes, before its own) | 12 | 3,133 | 42 | 37 | **88%** |
+| All 74 repos, final code | 74 | 37,206 | 315 | 314 | 99.7%\* |
 
-\* Measured on repos whose false alarms were then fixed, so it's an upper bound. Round 5 is the honest figure for code CostLint hasn't seen. The one remaining false alarm (graphrag) is a connectivity check whose limit may be set on the model object in another file.
+\* Measured on repos whose false alarms were then fixed, so it's an upper bound. Rounds 5 and 6 (together 127 of 135 correct, 94%) are the honest figure for code CostLint hasn't seen. The one remaining false alarm (graphrag) is a connectivity check whose limit may be set on the model object in another file.
 
 **Round 4 repos:** litellm, google/adk-python, instructor, skyvern, vanna, langroid, graphrag, OpenHands, Qwen-Agent, simonw/llm, marvin, storm, gpt-pilot, crewAI-examples, XAgent.
 **Round 5 repos:** agentops, GoogleCloudPlatform/generative-ai, livekit/agents, pipecat, promptflow, Verba, dify, ragflow, quivr, LaVague, langfuse-python, chainlit, AgentGPT, JARVIS.
+**Round 6 repos:** openai-cookbook, anthropic-cookbook, ragas, deepeval, trulens, self-operating-computer, smol-ai/developer, shell_gpt, TinyTroupe, paper-qa, codeinterpreter-api, E2B.
+
+**Round 6 false alarms:** four calls on a test double bound by assignment (`self.api = DummyAPI()` in trulens' dummy app) and one deepeval polling loop where the class `PromptHttpResponse(...)` was taken for an LLM call because of the word "Prompt". Both fixed: receivers assigned from Dummy/Mock/Fake/Stub classes are skipped, and CapWords class instantiations never count as LLM calls by name.
 
 **Why round 4 was low:** 103 of the 133 false alarms were inside litellm, and 24 inside Google ADK. Both are LLM libraries whose internal calls forward the caller's output limit in a parameter bundle (`optional_params=`, `data=`) or a request object (`generate_content_async(llm_request)`). CostLint only looked at the call's own arguments.
 
-**Per rule, round 5 (blind):**
+**Per rule, rounds 5 and 6 (blind):**
 
 | Rule | Findings | Correct |
 |------|---------:|--------:|
-| CL003 missing output limit | 88 | 88 |
+| CL003 missing output limit | 129 | 125 |
 | CL002 prompt cache | 2 | 2 |
-| CL001 unbounded loop | 3 | 0 |
+| CL001 unbounded loop | 4 | 0 |
 
-**CL001 is the weakest rule.** Across rounds 4 and 5 it was wrong 9 times out of 9: each time a loop called something whose *name* looked like an LLM call but wasn't (`get_llm_router()`, `generate_table()`, `generate_gradient_frame()`, an IPC `client.send()`), or the loop was paced by a deadline, an input stream or a user prompt. Each case is fixed, but review CL001 findings before acting on them.
+**CL001 is the weakest rule.** Across rounds 4 to 6 it was wrong 10 times out of 10: each time a loop called something whose *name* looked like an LLM call but wasn't (`get_llm_router()`, `generate_table()`, `generate_gradient_frame()`, an IPC `client.send()`), or the loop was paced by a deadline, an input stream or a user prompt. Each case is fixed, but CL001 is now marked **low confidence**: its findings are shown but don't fail `--fail-on-high` or the GitHub Action unless `strict` is set. This follows the practice of keeping noisy checks non-blocking until their false-positive rate is shown to be low (Google's Tricorder targets under 10%).
+
+### Two-model review (2026-12-05)
+
+Our own judgments could be biased, since the same assistant wrote the rules and judged them. So the 135 blind findings from rounds 5 and 6 (as originally reported) were re-labeled by two independent AI reviewers. Neither saw our verdicts.
+- Reviewer A was Claude, a fresh agent with no access to the code base or to our labels.
+- Reviewer B was OpenAI GPT-6.1 Terra, through the Copilot SDK, with a fresh session for every five findings.
+
+Both received the same written guidelines and the code around each finding. They labeled each finding CORRECT, FALSE_ALARM or UNSURE.
+
+| | Claude | GPT-6.1 Terra |
+|---|---:|---:|
+| Correct | 121 | 122 |
+| False alarm | 10 | 10 |
+| Unsure | 4 | 3 |
+
+- **Agreement:** 131 of 135 findings (97%), Cohen's kappa 0.84 ("strong").
+- **Precision, strict** (only findings both reviewers called correct): **120 of 135 = 89%**.
+- **Precision on decided findings** (both agree, correct or false alarm): **120 of 129 = 93%**.
+- By rule: CL003 118 of 129 both-correct (91%; 95% of decided findings), CL002 2 of 2, CL001 0 of 4.
+
+The reviewers caught one false-alarm type our own review had missed. Gemini calls that generate only images (`response_modalities=["IMAGE"]`) have no text output to limit, but our review had counted them as correct. CL003 now skips them.
+
+The four disagreements are left for human adjudication. They are a CL001 console loop (#32), a Gemini `chats.create` (#47) and two text-plus-image calls (#62, #78). Both reviewers are AI models, so this is not a human-labeled benchmark, but two different vendors' models agreeing at kappa 0.84 makes the numbers much less dependent on one judge.
+
+### Confidence levels
+
+Each finding carries its rule's confidence, shown in the terminal, the PR comment, `report.json` and SARIF (`precision`):
+
+| Rule | Confidence | Why |
+|---|---|---|
+| CL003 | high | 91 to 95% correct on 129 blind findings |
+| CL002 | medium | Correct in review, but only 2 recent blind findings |
+| CL005 | medium | Correct in review, few real-world findings |
+| CL004 | unverified | Hasn't fired on real-world code yet |
+| CL001 | low | 0 of 4 recent blind findings correct; doesn't block unless `strict` |
 
 ### What changed (each with a regression test)
 

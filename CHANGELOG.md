@@ -18,11 +18,14 @@
 - **Teach CostLint new SDKs and models** without waiting for a release: `llm-calls`, `flagship-models` and `output-limit-args` in `[tool.costlint]`.
 - Built-in knowledge refreshed: CL004 knows Mythos, GPT-6 Astra, `gpt-*-pro` and Gemini Ultra; output limits spelled `maxOutputTokens`, `max_new_tokens` (Hugging Face), `num_predict` (Ollama) or `max_gen_len` are recognised instead of being reported as missing.
 
-**Accuracy (blind rounds 4 and 5, 29 new repos, see docs/REAL_WORLD_TESTING.md)**
-- Round 4 measured 48% precision, mostly false alarms inside LLM libraries (litellm, Google ADK) that forward the output limit in `optional_params=`, `data=` or a request object. CL003 now skips such calls, test doubles (`mock_response=`), and `start_chat()` outside Gemini code. Round 5, run after these fixes, measured 97% (90 of 93).
+**Accuracy (blind rounds 4 to 6, 41 new repos, see docs/REAL_WORLD_TESTING.md)**
+- Round 4 measured 48% precision, mostly false alarms inside LLM libraries (litellm, Google ADK) that forward the output limit in `optional_params=`, `data=` or a request object. CL003 now skips such calls, test doubles (`mock_response=`), and `start_chat()` outside Gemini code. Rounds 5 and 6, each run before its own fixes, measured 97% (90 of 93) and 88% (37 of 42). Calls on test doubles bound by assignment (`self.api = DummyAPI()`) are skipped too.
 - CL003 now catches an inline `config=GenerateContentConfig(...)` or `config={...}` without `max_output_tokens`, which it used to treat as limited.
-- CL001 no longer treats getters and non-LLM helpers (`get_llm_router()`, `generate_table()`, an IPC `client.send()`) as LLM calls, and accepts deadlines, input streams and `prompt()` as loop bounds.
+- CL001 no longer treats getters, class instantiations and non-LLM helpers (`get_llm_router()`, `PromptHttpResponse(...)`, `generate_table()`, an IPC `client.send()`) as LLM calls, and accepts deadlines, input streams and `prompt()` as loop bounds.
 - Fixed: a file starting with a UTF-8 byte-order mark was silently skipped; deeply nested code could crash the scan; SyntaxWarnings about scanned code leaked into the output.
+- **Confidence levels.** Each finding shows how far its rule can be trusted (high, medium, low or unverified), measured in blind reviews. It appears in the terminal, the PR comment, `report.json` (`confidence`, `blocking`) and SARIF (`precision`).
+- **CL001 is low confidence and no longer blocks.** Unbounded-loop findings are still shown, but they don't fail `--fail-on-high` or the GitHub Action unless `strict = true` (or `--strict`) is set. It was wrong in all 10 of its recent blind findings.
+- **Two-model review:** Claude and OpenAI GPT independently re-labeled the 135 blind findings of rounds 5 and 6. They agreed on 97% of them (Cohen's kappa 0.84), and put precision at 89 to 93%. Image-only Gemini calls (`response_modalities=["IMAGE"]`), which both reviewers called false alarms, are no longer flagged.
 - Output built from scanned code escapes control characters, and CL004's explanation no longer echoes the model string into PR comments.
 
 **Changed**

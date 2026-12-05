@@ -54,7 +54,10 @@ def test_sarif_structure(tmp_path, monkeypatch):
     by_rule = {r["ruleId"]: r for r in run["results"]}
     assert set(by_rule) == {"CL001", "CL003"}
     cl001 = by_rule["CL001"]
-    assert cl001["level"] == "error" and by_rule["CL003"]["level"] == "warning"
+    # CL001 is low-confidence and non-blocking, so it is a warning, not an error
+    assert cl001["level"] == "warning" and by_rule["CL003"]["level"] == "warning"
+    assert driver["rules"][0]["properties"]["precision"] == "low"  # CL001
+    assert driver["rules"][2]["properties"]["precision"] == "high"  # CL003
     assert driver["rules"][cl001["ruleIndex"]]["id"] == "CL001"
     loc = cl001["locations"][0]["physicalLocation"]
     assert loc["artifactLocation"] == {"uri": "src/agent.py", "uriBaseId": "%SRCROOT%"}

@@ -7,6 +7,7 @@
     llm-calls = ["think", "client.respond"]  # your own / new SDKs' LLM calls
     flagship-models = ["gpt-7-titan"]        # expensive models CL004 should know about
     output-limit-args = ["output_budget"]    # argument names that set an output limit
+    strict = true                            # low-confidence rules (CL001) also fail checks
 
 CostLint uses the nearest pyproject.toml (from the current directory upwards) that has a
 `[tool.costlint]` table, or the file given with `--config`.
@@ -23,7 +24,9 @@ else:  # pragma: no cover - exercised on Python 3.10 only
     import tomli as tomllib
 
 RULE_IDS = ("CL001", "CL002", "CL003", "CL004", "CL005")
-KNOWN_KEYS = {"exclude", "ignore", "baseline", "llm-calls", "flagship-models", "output-limit-args"}
+KNOWN_KEYS = {
+    "exclude", "ignore", "baseline", "llm-calls", "flagship-models", "output-limit-args", "strict",
+}
 
 
 class ConfigError(ValueError):
@@ -39,6 +42,7 @@ class Config:
     llm_calls: list[str] = field(default_factory=list)
     flagship_models: list[str] = field(default_factory=list)
     output_limit_args: list[str] = field(default_factory=list)
+    strict: bool = False
     source: Path | None = None  # the pyproject.toml the settings came from
 
     def is_excluded(self, path: str | Path) -> bool:
@@ -127,6 +131,7 @@ def load_config(path: str | Path | None = None, start: Path | None = None) -> Co
         llm_calls=_string_list(table, "llm-calls", source),
         flagship_models=_string_list(table, "flagship-models", source),
         output_limit_args=_string_list(table, "output-limit-args", source),
+        strict=_bool(table, "strict", source),
     )
 
 
@@ -145,6 +150,13 @@ def _read(path: Path) -> dict:
             return tomllib.load(f)
     except (OSError, tomllib.TOMLDecodeError) as e:
         raise ConfigError(f"can't read {path}: {e}") from e
+
+
+def _bool(table: dict, key: str, source: Path) -> bool:
+    value = table.get(key, False)
+    if not isinstance(value, bool):
+        raise ConfigError(f"{source}: [tool.costlint] {key} must be true or false")
+    return value
 
 
 def _string_list(table: dict, key: str, source: Path) -> list[str]:

@@ -12,6 +12,7 @@ from pathlib import Path
 from . import __version__
 from .baseline import finding_key
 from .models import Finding
+from .scanner import RULE_CONFIDENCE
 
 SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
 INFO_URI = "https://github.com/Appemout/costLint"
@@ -45,6 +46,8 @@ RULES = {
     ),
 }
 LEVELS = {"high": "error", "medium": "warning", "low": "note"}
+# SARIF's rule "precision" property: very-high, high, medium, low.
+SARIF_PRECISION = {"high": "high", "medium": "medium", "low": "low", "unverified": "low"}
 SEVERITY_OF_RULE = {"CL001": "high", "CL002": "high", "CL003": "medium", "CL004": "medium", "CL005": "low"}
 
 
@@ -60,7 +63,7 @@ def to_sarif(findings: list[Finding], repo_path: Callable[[Finding], str]) -> di
             "fullDescription": {"text": RULES[rule_id][1]},
             "helpUri": f"{INFO_URI}#detection-rules",
             "defaultConfiguration": {"level": LEVELS[SEVERITY_OF_RULE[rule_id]]},
-            "properties": {"tags": ["cost", "llm"]},
+            "properties": {"tags": ["cost", "llm"], "precision": SARIF_PRECISION[RULE_CONFIDENCE[rule_id]]},
         }
         for rule_id in rule_ids
     ]
@@ -77,7 +80,7 @@ def to_sarif(findings: list[Finding], repo_path: Callable[[Finding], str]) -> di
             {
                 "ruleId": f.rule_id,
                 "ruleIndex": rule_ids.index(f.rule_id),
-                "level": LEVELS[f.severity],
+                "level": LEVELS[f.severity] if f.blocking else "warning",
                 "message": {"text": f"{f.title}: {f.explanation}{facts}\nFix: {f.recommended_fix}"},
                 "locations": [
                     {

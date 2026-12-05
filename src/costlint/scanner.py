@@ -145,6 +145,21 @@ OUTPUT_LIMIT_ARG_MARKERS = (
 )
 
 
+# How far each rule's findings can be trusted, from blind reviews on code CostLint wasn't
+# tuned on (docs/REAL_WORLD_TESTING.md):
+#   high        at least 90% correct, on 50+ reviewed findings
+#   medium      correct in review so far, but on few findings
+#   low         under half correct in recent blind rounds: shown, but doesn't block by default
+#   unverified  hasn't fired on real-world code yet
+RULE_CONFIDENCE = {
+    "CL001": "low",
+    "CL002": "medium",
+    "CL003": "high",
+    "CL004": "unverified",
+    "CL005": "medium",
+}
+
+
 @dataclass
 class ScanOptions:
     """Project-specific additions to CostLint's built-in knowledge ([tool.costlint])."""
@@ -291,6 +306,8 @@ def _tokens(name: str) -> set[str]:
 def _name_suggests_llm_call(name: str) -> bool:
     """classify_ticket() or ask_llm() suggest an LLM call; get_llm_router(),
     prepare_llm_runtime() or generate_table() don't."""
+    if name[:1].isupper():
+        return False  # PromptHttpResponse(...), ChatMessage(...): building an object
     words = [w.lower() for w in re.split(r"[._\-]+", name) if w]
     toks = _tokens(name)
     if not toks & LLM_NAME_TOKENS:
@@ -343,9 +360,28 @@ def _is_completion_endpoint(node: ast.Call) -> bool:
     return bool(kwargs & LLM_REQUEST_KWARGS) or unpacks_kwargs or (not kwargs and bool(node.args))
 
 
+def _image_only(value: ast.expr) -> bool:
+    """config=...(response_modalities=["IMAGE"]): the call generates images, not text."""
+    entries = []
+    if isinstance(value, ast.Call):
+        entries = [k.value for k in value.keywords if k.arg == "response_modalities"]
+    elif isinstance(value, ast.Dict):
+        entries = [v for k, v in zip(value.keys, value.values)
+                   if isinstance(k, ast.Constant) and k.value == "response_modalities"]
+    for entry in entries:
+        if isinstance(entry, (ast.List, ast.Tuple)) and entry.elts and all(
+            isinstance(e, ast.Constant) and isinstance(e.value, str) for e in entry.elts
+        ):
+            return not any(e.value.upper() == "TEXT" for e in entry.elts)
+    return False
+
+
 def _config_may_set_limit(value: ast.expr) -> bool:
     """For config=/generation_config=: False only for an inline config that visibly has no
-    output limit, e.g. GenerateContentConfig(temperature=0) or {"temperature": 0}."""
+    output limit, e.g. GenerateContentConfig(temperature=0) or {"temperature": 0}.
+    Image-only configs count as limited: there is no text output to cap."""
+    if _image_only(value):
+        return True
     if isinstance(value, ast.Call) and _full_name(value.func).rsplit(".", 1)[-1].endswith("Config"):
         return any(k.arg is None or _is_output_limit_arg(k.arg) for k in value.keywords) or bool(value.args)
     if isinstance(value, ast.Dict):
@@ -526,6 +562,15 @@ class _CostLeakScanner(ast.NodeVisitor):
             if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
             and isinstance(n.value.value, str)
         }
+
+        # Names bound to test doubles: `self.api = DummyAPI()`, `client = MockClient()`.
+        self.mock_names: set[str] = set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and \
+                    _tokens(_full_name(n.value.func).rsplit(".", 1)[-1]) & MOCK_TOKENS:
+                for target in n.targets:
+                    if isinstance(target, (ast.Name, ast.Attribute)):
+                        self.mock_names.add(_full_name(target))
 
         # Functions in this module that (transitively) make an LLM call, so that a loop
         # calling e.g. `classify_ticket()` is recognised as an LLM loop.
@@ -1135,7 +1180,8 @@ class _CostLeakScanner(ast.NodeVisitor):
                     _tokens(_full_name(arg).rsplit(".", 1)[-1]) & REQUEST_ARG_TOKENS:
                 return True
         if isinstance(node.func, ast.Attribute):
-            if _tokens(_full_name(node.func.value)) & MOCK_TOKENS:
+            receiver = _full_name(node.func.value)
+            if _tokens(receiver) & MOCK_TOKENS or receiver in self.mock_names:
                 return True
             if node.func.attr in GEMINI_CHAT_FACTORIES and (
                 not self.uses_gemini_sdk or self.send_message_configured
@@ -1254,6 +1300,7 @@ class _CostLeakScanner(ast.NodeVisitor):
                 snippet=self._get_snippet(node),
                 explanation=explanation,
                 recommended_fix=fix,
+                confidence=RULE_CONFIDENCE.get(rule_id, "medium"),
                 facts={label: _printable(value) for label, value in (facts or {}).items()},
                 metadata=metadata or {},
             )
