@@ -54,7 +54,15 @@ Both received the same written guidelines and the code around each finding. They
 
 The reviewers caught one false-alarm type our own review had missed. Gemini calls that generate only images (`response_modalities=["IMAGE"]`) have no text output to limit, but our review had counted them as correct. CL003 now skips them.
 
-The four disagreements are left for human adjudication. They are a CL001 console loop (#32), a Gemini `chats.create` (#47) and two text-plus-image calls (#62, #78). Both reviewers are AI models, so this is not a human-labeled benchmark, but two different vendors' models agreeing at kappa 0.84 makes the numbers much less dependent on one judge.
+The four disagreements were then decided by the project maintainer, who is not an independent expert reviewer:
+- #32, a CL001 console loop that waits for typed or spoken input: false alarm.
+- #47, a Gemini `chats.create` with no config anywhere: unsure.
+- #62, a text-plus-image call with no limit: correct.
+- #78, also a text-plus-image call: unsure.
+
+**Final labels: 121 correct, 10 false alarms, 4 unsure.** That gives precision of **90% strict** (121 of 135) and **92% on decided findings** (121 of 131). CL003 is 92% strict and 95% decided.
+
+Both reviewers are AI models, so this is not a human-labeled benchmark. Still, two different vendors' models agreeing at kappa 0.84 makes the numbers much less dependent on one judge.
 
 ### Confidence levels
 
