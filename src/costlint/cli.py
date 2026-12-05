@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import __version__
 from .baseline import BaselineError, load_baseline, new_findings, write_baseline
-from .config import Config, ConfigError, load_config, parse_rule_list
+from .config import Config, ConfigError, load_config, parse_rule_list, scan_options
 from .models import ScanReport
 from .patcher import generate_patch
 from .sarif import write_sarif
@@ -314,12 +314,13 @@ def _collect_files(target_paths: list[Path], config: Config) -> tuple[list[Path]
 def _scan_files(files: list[Path], config: Config) -> tuple[list, int]:
     """Findings for the files, minus ignored rules, and how many were ignored."""
     findings, ignored = [], 0
+    options = scan_options(config)
     for path in files:
         try:
             source = path.read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             continue  # unreadable file; keep scanning the rest
-        kept, silenced = scan_source_counted(source, str(path))
+        kept, silenced = scan_source_counted(source, str(path), options)
         ignored += silenced
         for finding in kept:
             if finding.rule_id in config.ignore:

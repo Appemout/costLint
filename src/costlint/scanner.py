@@ -9,6 +9,7 @@ import threading
 import tokenize
 import warnings
 from collections.abc import Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .models import Finding
@@ -127,11 +128,51 @@ FLAGSHIP_MODEL_PATTERNS = [
     for p in (
         r"opus",
         r"fable",
-        r"gpt-5-pro",
+        r"mythos",
+        r"astra",                                    # GPT-6 Astra
+        r"gpt-\d+(\.\d+)*-pro",                       # gpt-5-pro, gpt-5.5-pro
         r"gpt-4\.5",
         r"(?<![a-z0-9])o[13](?![a-z0-9])(?!-mini)",  # o1 / o3 / o1-preview, not o1-mini / gpt-4o
+        r"ultra",                                    # gemini-ultra
     )
 ]
+# Argument names that set an output limit, compared without "_" and case:
+# max_tokens, max_output_tokens, maxOutputTokens, max_completion_tokens, max_new_tokens
+# (Hugging Face), num_predict (Ollama), max_gen_len (Llama).
+OUTPUT_LIMIT_ARG_MARKERS = (
+    "maxtoken", "maxoutput", "maxcompletion", "maxnewtoken", "numpredict", "maxgen",
+    "tokenlimit", "outputlimit",
+)
+
+
+@dataclass
+class ScanOptions:
+    """Project-specific additions to CostLint's built-in knowledge ([tool.costlint])."""
+
+    # Extra LLM calls: a method name ("think") or a dotted suffix ("client.think").
+    llm_calls: list[str] = field(default_factory=list)
+    # Extra flagship-model name fragments for CL004, matched case-insensitively.
+    flagship_models: list[str] = field(default_factory=list)
+    # Extra argument names that set an output limit, e.g. "output_budget".
+    output_limit_args: list[str] = field(default_factory=list)
+
+    def is_extra_llm_call(self, full_name: str) -> bool:
+        name = full_name.lower()
+        for entry in self.llm_calls:
+            entry = entry.lower()
+            if name == entry or name.endswith("." + entry):
+                return True
+        return False
+
+
+DEFAULT_OPTIONS = ScanOptions()
+
+
+def _is_output_limit_arg(name: str, options: ScanOptions = DEFAULT_OPTIONS) -> bool:
+    normalized = name.replace("_", "").replace("-", "").lower()
+    if any(marker in normalized for marker in OUTPUT_LIMIT_ARG_MARKERS):
+        return True
+    return name.lower() in {a.lower() for a in options.output_limit_args}
 LIGHTWEIGHT_NAME_HINTS = (
     "classify", "route", "tag", "triage", "extract", "summarize", "parse", "check", "validate",
 )
@@ -306,15 +347,12 @@ def _config_may_set_limit(value: ast.expr) -> bool:
     """For config=/generation_config=: False only for an inline config that visibly has no
     output limit, e.g. GenerateContentConfig(temperature=0) or {"temperature": 0}."""
     if isinstance(value, ast.Call) and _full_name(value.func).rsplit(".", 1)[-1].endswith("Config"):
-        return any(
-            k.arg is None or "max_token" in k.arg.lower() or "max_output" in k.arg.lower()
-            for k in value.keywords
-        ) or bool(value.args)
+        return any(k.arg is None or _is_output_limit_arg(k.arg) for k in value.keywords) or bool(value.args)
     if isinstance(value, ast.Dict):
         for key in value.keys:
             if key is None or not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
                 return True  # **spread or computed key
-            if "max_token" in key.value.lower() or "max_output" in key.value.lower():
+            if _is_output_limit_arg(key.value):
                 return True
         return False
     return True  # a variable or helper call: can't see inside
@@ -411,15 +449,19 @@ def _parse(source_code: str) -> ast.Module:
     return result["tree"]
 
 
-def scan_source(source_code: str, file_path: str = "<input>") -> list[Finding]:
+def scan_source(
+    source_code: str, file_path: str = "<input>", options: ScanOptions | None = None
+) -> list[Finding]:
     """Scan Python source code for cost leaks. Returns [] for code that doesn't parse.
 
     Findings silenced with a `# costlint: ignore` comment are left out.
     """
-    return scan_source_counted(source_code, file_path)[0]
+    return scan_source_counted(source_code, file_path, options)[0]
 
 
-def scan_source_counted(source_code: str, file_path: str = "<input>") -> tuple[list[Finding], int]:
+def scan_source_counted(
+    source_code: str, file_path: str = "<input>", options: ScanOptions | None = None
+) -> tuple[list[Finding], int]:
     """Like scan_source, but also returns how many findings `# costlint: ignore` silenced."""
     # A UTF-8 byte-order mark (added by some Windows editors) is not valid Python source
     # text once decoded; without this, such files would silently produce no findings.
@@ -431,7 +473,7 @@ def scan_source_counted(source_code: str, file_path: str = "<input>") -> tuple[l
         return [], 0
 
     try:
-        scanner = _CostLeakScanner(source_code, file_path, tree)
+        scanner = _CostLeakScanner(source_code, file_path, tree, options or DEFAULT_OPTIONS)
         scanner.visit(tree)
     except RecursionError:
         return [], 0  # nesting too deep for the rule helpers; skip the file rather than crash
@@ -441,7 +483,7 @@ def scan_source_counted(source_code: str, file_path: str = "<input>") -> tuple[l
     return kept, len(findings) - len(kept)
 
 
-def scan_path(target_path: str) -> list[Finding]:
+def scan_path(target_path: str, options: ScanOptions | None = None) -> list[Finding]:
     """Scan a file or directory tree (see iter_python_files for what is included)."""
     findings: list[Finding] = []
     for file_path in iter_python_files(target_path):
@@ -449,14 +491,18 @@ def scan_path(target_path: str) -> list[Finding]:
             source_code = file_path.read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             continue  # unreadable file; keep scanning the rest
-        findings.extend(scan_source(source_code, str(file_path)))
+        findings.extend(scan_source(source_code, str(file_path), options))
     return findings
 
 
 class _CostLeakScanner(ast.NodeVisitor):
     """AST visitor implementing the 5 cost leak detection rules."""
 
-    def __init__(self, source_code: str, file_path: str, tree: ast.Module):
+    def __init__(self, source_code: str, file_path: str, tree: ast.Module, options: ScanOptions = DEFAULT_OPTIONS):
+        self.options = options
+        self.flagship_patterns = FLAGSHIP_MODEL_PATTERNS + [
+            re.compile(re.escape(m.lower())) for m in options.flagship_models if m.strip()
+        ]
         self.file_path = file_path
         self.findings: list[Finding] = []
         self.lines = source_code.splitlines()
@@ -837,6 +883,8 @@ class _CostLeakScanner(ast.NodeVisitor):
 
     def _is_llm_call(self, node: ast.Call) -> bool:
         func = node.func
+        if self.options.llm_calls and self.options.is_extra_llm_call(_full_name(func)):
+            return True
         if isinstance(func, ast.Attribute):
             full = _full_name(func)
             if _is_completion_endpoint(node):
@@ -1063,9 +1111,10 @@ class _CostLeakScanner(ast.NodeVisitor):
 
     # ------------------------------------------------------------------ CL003
 
-    @staticmethod
-    def _is_llm_completion_call(node: ast.Call) -> bool:
-        return _is_completion_endpoint(node)
+    def _is_llm_completion_call(self, node: ast.Call) -> bool:
+        if _is_completion_endpoint(node):
+            return True
+        return bool(self.options.llm_calls) and self.options.is_extra_llm_call(_full_name(node.func))
 
     def _limit_may_come_from_elsewhere(self, node: ast.Call) -> bool:
         """True if the call can't be judged from its own arguments: it forwards a bundle of
@@ -1113,8 +1162,7 @@ class _CostLeakScanner(ast.NodeVisitor):
                         "`config=types.GenerateContentConfig(max_output_tokens=...)`.")
         return "Add an output limit sized to the expected reply (e.g. `max_tokens=...`)."
 
-    @staticmethod
-    def _has_max_tokens_kwarg(node: ast.Call) -> bool:
+    def _has_max_tokens_kwarg(self, node: ast.Call) -> bool:
         """True if an output limit is (or may be) supplied.
 
         Covers max_tokens / max_output_tokens / max_completion_tokens, a config= object
@@ -1124,7 +1172,7 @@ class _CostLeakScanner(ast.NodeVisitor):
             if keyword.arg is None:
                 return True  # **kwargs may carry the limit
             arg = keyword.arg.lower()
-            if any(x in arg for x in ("max_token", "max_output", "max_completion")):
+            if _is_output_limit_arg(keyword.arg, self.options):
                 return True
             if arg in ("config", "generation_config") and _config_may_set_limit(keyword.value):
                 return True
@@ -1160,7 +1208,7 @@ class _CostLeakScanner(ast.NodeVisitor):
                     model = value.value
                 elif isinstance(value, ast.Name):
                     model = local_vars.get(value.id)
-                if model and any(p.search(model.lower()) for p in FLAGSHIP_MODEL_PATTERNS):
+                if model and any(p.search(model.lower()) for p in self.flagship_patterns):
                     self._add(
                         "CL004", "Over-Provisioned Flagship Model in Lightweight Function", "medium", value,
                         function_name=func.name,

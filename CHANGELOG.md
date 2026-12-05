@@ -15,6 +15,8 @@
 - **SARIF 2.1.0 output** with `--sarif FILE`, for GitHub code scanning and IDEs.
 - **GitHub Action:** findings appear as annotations on the PR's changed lines (`annotations`, on by default), and `upload-sarif: true` sends them to GitHub code scanning. New output `sarif-file`.
 - **pre-commit hook** (`id: costlint`): blocks commits with high-severity findings.
+- **Teach CostLint new SDKs and models** without waiting for a release: `llm-calls`, `flagship-models` and `output-limit-args` in `[tool.costlint]`.
+- Built-in knowledge refreshed: CL004 knows Mythos, GPT-6 Astra, `gpt-*-pro` and Gemini Ultra; output limits spelled `maxOutputTokens`, `max_new_tokens` (Hugging Face), `num_predict` (Ollama) or `max_gen_len` are recognised instead of being reported as missing.
 
 **Accuracy (blind rounds 4 and 5, 29 new repos, see docs/REAL_WORLD_TESTING.md)**
 - Round 4 measured 48% precision, mostly false alarms inside LLM libraries (litellm, Google ADK) that forward the output limit in `optional_params=`, `data=` or a request object. CL003 now skips such calls, test doubles (`mock_response=`), and `start_chat()` outside Gemini code. Round 5, run after these fixes, measured 97% (90 of 93).
