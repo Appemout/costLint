@@ -23,6 +23,12 @@ class Finding(BaseModel):
     snippet: str
     explanation: str
     recommended_fix: str
+    # How far the rule's findings can be trusted, measured on code CostLint wasn't tuned on
+    # (docs/REAL_WORLD_TESTING.md): high, medium, low or unverified.
+    confidence: Literal["high", "medium", "low", "unverified"] = "medium"
+    # Whether this finding fails --fail-on-high / the GitHub Action. Low-confidence rules
+    # don't block unless `strict` is set.
+    blocking: bool = True
     # Human-readable facts read from the code, in display order, e.g.
     # {"Model": "gpt-5.5", "Output limit": "none"}.
     facts: dict[str, str] = Field(default_factory=dict)

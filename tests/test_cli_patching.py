@@ -138,8 +138,39 @@ def test_fail_on_high_still_writes_reports_before_failing(tmp_path, monkeypatch)
     monkeypatch.chdir(tmp_path)
     (tmp_path / "agent.py").write_text("while True:\n    client.run(agent=a, messages=m)\n")
     with pytest.raises(SystemExit) as exc:
-        cli.main(["scan", "agent.py", "--no-ai", "--fail-on-high", "--out", "rep"])
+        cli.main(["scan", "agent.py", "--no-ai", "--fail-on-high", "--strict", "--out", "rep"])
     assert exc.value.code == 1 and (tmp_path / "rep" / "pr_comment.md").exists()
+
+
+def test_low_confidence_high_findings_do_not_fail_without_strict(tmp_path, monkeypatch, capsys):
+    """CL001 is low-confidence: it is reported but doesn't block (Google Tricorder approach)."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "agent.py").write_text("while True:\n    client.run(agent=a, messages=m)\n")
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["scan", "agent.py", "--fail-on-high", "--out", "rep"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "CL001" in out and "don't fail the check" in out
+    report = __import__("json").loads((tmp_path / "rep" / "report.json").read_text())
+    cl001 = next(f for f in report["findings"] if f["rule_id"] == "CL001")
+    assert cl001["confidence"] == "low" and cl001["blocking"] is False
+    assert "low (not blocking)" in (tmp_path / "rep" / "pr_comment.md").read_text(encoding="utf-8")
+
+
+def test_strict_setting_in_pyproject_makes_low_confidence_block(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "pyproject.toml").write_text("[tool.costlint]\nstrict = true\n")
+    (tmp_path / "agent.py").write_text("while True:\n    client.run(agent=a, messages=m)\n")
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["scan", "agent.py", "--fail-on-high"])
+    assert exc.value.code == 1
+
+
+def test_confidence_levels_per_rule():
+    from costlint.scanner import RULE_CONFIDENCE, scan_source
+    [f] = scan_source("r = client.messages.create(model='m', messages=[])\n")
+    assert f.confidence == "high" == RULE_CONFIDENCE["CL003"]
+    assert RULE_CONFIDENCE["CL001"] == "low"
 
 
 def test_live_mode_without_out_puts_patches_in_default_dir(tmp_path, monkeypatch, fake_patcher):

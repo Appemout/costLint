@@ -190,6 +190,17 @@ def test_cl001_frame_generator_is_not_an_llm_call():
     assert rules(code) == []
 
 
+# ---------------------------------------------------------------- two-model review
+
+@pytest.mark.parametrize("modalities, flagged", [('["IMAGE"]', False), ('["TEXT", "IMAGE"]', True), ('("IMAGE",)', False)])
+def test_image_only_generation_needs_no_token_limit(modalities, flagged):
+    """Both reviewers (Claude and GPT) marked image-only Gemini calls as false alarms."""
+    code = f"def f(client):\n    return client.models.generate_content(model='m', contents='x', config=types.GenerateContentConfig(response_modalities={modalities}))\n"
+    assert (rules(code) == ["CL003"]) is flagged
+    dict_code = f"def f(client):\n    return client.models.generate_content(model='m', contents='x', config={{'response_modalities': {modalities}}})\n"
+    assert (rules(dict_code) == ["CL003"]) is flagged
+
+
 # ---------------------------------------------------------------- blind round 6
 
 def test_receiver_bound_to_a_test_double_is_not_a_real_call():

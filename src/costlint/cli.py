@@ -15,6 +15,13 @@ from .sarif import write_sarif
 from .scanner import iter_python_files, scan_source_counted
 
 TABLE_WIDTH = 100
+CONFIDENCE_SHORT = {"high": "high", "medium": "med", "low": "low", "unverified": "unver"}
+CONFIDENCE_TEXT = {
+    "high": "high (at least 90% correct in blind reviews)",
+    "medium": "medium (correct in review so far, few real-world samples)",
+    "low": "low (often wrong in blind reviews; review before acting; doesn't fail checks)",
+    "unverified": "unverified (not yet seen in real-world code)",
+}
 # Patches need somewhere to go, so live (AI) mode writes here when --out isn't given.
 DEFAULT_PATCH_DIR = "costlint_out"
 REMOVED_COST_FLAGS_NOTE = (
@@ -102,7 +109,13 @@ def build_parser() -> argparse.ArgumentParser:
     scan_parser.add_argument(
         "--fail-on-high",
         action="store_true",
-        help="Exit with code 1 if any high-severity findings exist",
+        help="Exit with code 1 if any blocking high-severity findings exist (low-confidence rules "
+             "don't block unless --strict)",
+    )
+    scan_parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Let low-confidence rules (currently CL001) block too (also: strict = true in [tool.costlint])",
     )
 
     ui_parser = subparsers.add_parser("ui", help='Open the web UI in your browser (needs "costlint[ui]")')
@@ -242,6 +255,9 @@ def _handle_scan(args) -> int:
             pass  # outside scan_root: keep as given
 
     findings = all_findings
+    strict = getattr(args, "strict", False) or config.strict
+    for finding in findings:
+        finding.blocking = strict or finding.confidence != "low"
 
     patches = []
     fix = getattr(args, "fix", False) and not getattr(args, "no_ai", False)
@@ -276,7 +292,12 @@ def _handle_scan(args) -> int:
         print("Tip: add --out DIR to save report.json and pr_comment.md, or --fix to generate fixes with Copilot.")
 
     if args.fail_on_high:
-        high_findings = [f for f in findings if f.severity == "high"]
+        high_findings = [f for f in findings if f.severity == "high" and f.blocking]
+        non_blocking = sum(f.severity == "high" and not f.blocking for f in findings)
+        if non_blocking:
+            print()
+            print(f"Note: {non_blocking} high-severity finding(s) from low-confidence rules don't fail "
+                  "the check (use --strict or strict = true to change that).")
         if high_findings:
             print()
             print(f"FAIL: {len(high_findings)} high-severity findings detected")
@@ -389,14 +410,14 @@ def _print_summary_table(report: ScanReport, excluded: int = 0):
     file_width = min(max(max(len(f.file_path) for f in report.findings), 15), 40)
     print("COST LEAK FINDINGS:")
     print("-" * TABLE_WIDTH)
-    print(f"{'Rule':<7} {'Severity':<8} {'Line':<6} {'File':<{file_width}} {'Title'}")
+    print(f"{'Rule':<7} {'Severity':<8} {'Conf.':<6} {'Line':<6} {'File':<{file_width}} {'Title'}")
     print("-" * TABLE_WIDTH)
 
     badges = {"high": "[HIGH]", "medium": "[MED]", "low": "[LOW]"}
     for f in report.findings:
         file_path = f.file_path if len(f.file_path) <= file_width else "..." + f.file_path[-(file_width - 3):]
         print(
-            f"{f.rule_id:<7} {badges.get(f.severity, '[?]'):<8} {f.line_number:<6} "
+            f"{f.rule_id:<7} {badges.get(f.severity, '[?]'):<8} {CONFIDENCE_SHORT[f.confidence]:<6} {f.line_number:<6} "
             f"{file_path:<{file_width}} {f.title}"
         )
 
@@ -407,6 +428,7 @@ def _print_summary_table(report: ScanReport, excluded: int = 0):
     for f in report.findings:
         print()
         print(f"{f.rule_id}  {f.file_path}:{f.line_number}  {f.title}")
+        print(f"  Confidence: {CONFIDENCE_TEXT[f.confidence]}")
         print(f"  Why:  {f.explanation}")
         for label, value in f.facts.items():
             print(f"  {label}: {value}")
@@ -460,13 +482,13 @@ def _generate_pr_comment(report: ScanReport) -> str:
     comment += "\n\n"
 
     comment += "### Detected Issues\n\n"
-    comment += "| File | Rule | Severity | Line | Title |\n"
-    comment += "|------|------|----------|------|-------|\n"
+    comment += "| File | Rule | Severity | Confidence | Line | Title |\n"
+    comment += "|------|------|----------|------------|------|-------|\n"
     severity_label = {"high": "HIGH", "medium": "MED", "low": "LOW"}
     for f in report.findings:
         comment += (
             f"| `{_md_cell(_md_inline(f.file_path))}` | {f.rule_id} | {severity_label.get(f.severity, '?')} | "
-            f"{f.line_number} | {_md_cell(f.title)} |\n"
+            f"{f.confidence}{'' if f.blocking else ' (not blocking)'} | {f.line_number} | {_md_cell(f.title)} |\n"
         )
 
     comment += "\n### Details\n\n"

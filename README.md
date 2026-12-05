@@ -24,7 +24,9 @@
 | **CL004** | 🟡 Medium | A flagship model (`opus`, `fable`, `mythos`, `astra`, `o1`, `o3`, `gpt-4.5`, `gpt-*-pro`, `ultra`, plus your `flagship-models`) in a lightweight function: one whose name says classify/route/tag/extract/parse/…, or one that is short (≤15 lines) with a single LLM call and no loops | If quality allows, use the provider's small tier (a Haiku-, mini- or Flash-class model) |
 | **CL005** | 🟢 Low | A browser-automation MCP server package or command (e.g. `@playwright/mcp`, `puppeteer-mcp-server`, `@modelcontextprotocol/server-puppeteer`, `chrome-devtools-mcp`), reported once per file. Informational: it can't tell whether the agent only reads pages | If pages are only read, use a plain HTTP fetch tool |
 
-All rules are heuristics. They are tuned to avoid noise, but they will sometimes miss leaks or flag intended code. See [real-world testing](https://github.com/Appemout/costLint/blob/main/docs/REAL_WORLD_TESTING.md) for results on 74 open-source AI repos (37,000+ files). On code it hadn't been tuned on, precision was 48% in the first new round (LLM libraries such as litellm, whose internal calls forward limits in parameter bundles), then 97% and 88% in the next two rounds (127 of 135 findings correct). Every false alarm found was fixed and covered by a regression test. CL003 is the most reliable rule (125 of 129 in the last two rounds); CL001 is the weakest, so review its findings before acting on them.
+All rules are heuristics. They are tuned to avoid noise, but they will sometimes miss leaks or flag intended code. See [real-world testing](https://github.com/Appemout/costLint/blob/main/docs/REAL_WORLD_TESTING.md) for results on 74 open-source AI repos (37,000+ files). On code it hadn't been tuned on, two independent AI reviewers (Claude and GPT, agreeing at Cohen's kappa 0.84) found **89 to 93% of findings correct** in the latest blind rounds. Every false alarm found was fixed and covered by a regression test.
+
+Each finding shows its rule's **confidence**: CL003 is *high*, CL002 and CL005 are *medium*, CL004 is *unverified* (not yet seen in real code) and CL001 is *low*. Low-confidence findings are shown but don't fail `--fail-on-high` or the GitHub Action; set `strict = true` (or `--strict`) to make them block too.
 
 ---
 
@@ -184,7 +186,8 @@ The commit is blocked only by high-severity findings. Set `args: []` on the hook
 | `--no-ai` | | No-op; scanning without AI is the default (kept for compatibility) |
 | `--model NAME` | `$COSTLINT_MODEL` or `claude-haiku-4.5` | Model for live patching |
 | `--out DIR` | none | Save `report.json`, `pr_comment.md` (and `--fix` patches) here. Without it, nothing is written |
-| `--fail-on-high` | off | Exit 1 if any high-severity finding exists |
+| `--fail-on-high` | off | Exit 1 if any high-severity finding exists (low-confidence rules excluded unless `--strict`) |
+| `--strict` | off | Let low-confidence rules (CL001) fail `--fail-on-high` too; also `strict = true` in `[tool.costlint]` |
 
 `--runs` and `--pricing` were removed in 0.4.0 along with the dollar estimates. They are still accepted, with a warning, so existing scripts don't break.
 
@@ -302,7 +305,7 @@ print(patch.unified_diff)
 
 ```bash
 pip install -e ".[dev]"
-pytest -q                 # 351 tests, all offline (the Copilot SDK is faked)
+pytest -q                 # 357 tests, all offline (the Copilot SDK is faked)
 python -m py_compile app.py src/costlint/app.py
 ```
 
