@@ -188,3 +188,28 @@ def test_cl001_frame_generator_is_not_an_llm_call():
     """pipecat: a video loop renders frames with generate_gradient_frame()."""
     code = "async def loop(track):\n    while True:\n        track.push(generate_gradient_frame())\n"
     assert rules(code) == []
+
+
+# ---------------------------------------------------------------- blind round 6
+
+def test_receiver_bound_to_a_test_double_is_not_a_real_call():
+    """trulens dummy app: self.api = DummyAPI(); self.api.completion(...) never reaches a model."""
+    code = (
+        "class DummyLLM:\n"
+        "    def __init__(self):\n"
+        "        self.api = DummyAPI()\n"
+        "    def generate(self, prompt):\n"
+        "        return self.api.completion(model='m', temperature=0, prompt=prompt)\n"
+    )
+    assert rules(code) == []
+
+
+def test_class_instantiation_is_not_an_llm_call_by_name():
+    """deepeval: a polling loop builds PromptHttpResponse(...) objects; no model is called."""
+    code = (
+        "def poll(http):\n"
+        "    while True:\n"
+        "        data = http.get('/prompts')\n"
+        "        resp = PromptHttpResponse(**data)\n"
+    )
+    assert rules(code) == []

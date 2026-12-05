@@ -2,7 +2,7 @@
 
 CostLint's rules are heuristics, so we measured them on real code rather than only on unit tests. This page records how, what we found, what we fixed, and the numbers, including the unflattering ones.
 
-## 0.4.0: blind rounds 4 and 5 (2026-12-04)
+## 0.4.0: blind rounds 4, 5 and 6 (2026-12-04/05)
 
 Same method as below: scan repositories CostLint had never been tuned on, open every finding, and judge it. Findings were judged by Claude (the AI that helped build CostLint), not by an independent human reviewer, so treat the numbers as a careful self-assessment.
 
@@ -10,24 +10,28 @@ Same method as below: scan repositories CostLint had never been tuned on, open e
 |-------|------:|------------:|---------:|--------:|----------:|
 | 4 (before its fixes) | 15 | 8,976 | 255 | 122 | **48%** |
 | 5 (after round-4 fixes, before its own) | 14 | 8,789 | 93 | 90 | **97%** |
-| All 62 repos, final code | 62 | 34,073 | 278 | 277 | 99.6%\* |
+| 6 (after round-5 fixes, before its own) | 12 | 3,133 | 42 | 37 | **88%** |
+| All 74 repos, final code | 74 | 37,206 | 315 | 314 | 99.7%\* |
 
-\* Measured on repos whose false alarms were then fixed, so it's an upper bound. Round 5 is the honest figure for code CostLint hasn't seen. The one remaining false alarm (graphrag) is a connectivity check whose limit may be set on the model object in another file.
+\* Measured on repos whose false alarms were then fixed, so it's an upper bound. Rounds 5 and 6 (together 127 of 135 correct, 94%) are the honest figure for code CostLint hasn't seen. The one remaining false alarm (graphrag) is a connectivity check whose limit may be set on the model object in another file.
 
 **Round 4 repos:** litellm, google/adk-python, instructor, skyvern, vanna, langroid, graphrag, OpenHands, Qwen-Agent, simonw/llm, marvin, storm, gpt-pilot, crewAI-examples, XAgent.
 **Round 5 repos:** agentops, GoogleCloudPlatform/generative-ai, livekit/agents, pipecat, promptflow, Verba, dify, ragflow, quivr, LaVague, langfuse-python, chainlit, AgentGPT, JARVIS.
+**Round 6 repos:** openai-cookbook, anthropic-cookbook, ragas, deepeval, trulens, self-operating-computer, smol-ai/developer, shell_gpt, TinyTroupe, paper-qa, codeinterpreter-api, E2B.
+
+**Round 6 false alarms:** four calls on a test double bound by assignment (`self.api = DummyAPI()` in trulens' dummy app) and one deepeval polling loop where the class `PromptHttpResponse(...)` was taken for an LLM call because of the word "Prompt". Both fixed: receivers assigned from Dummy/Mock/Fake/Stub classes are skipped, and CapWords class instantiations never count as LLM calls by name.
 
 **Why round 4 was low:** 103 of the 133 false alarms were inside litellm, and 24 inside Google ADK. Both are LLM libraries whose internal calls forward the caller's output limit in a parameter bundle (`optional_params=`, `data=`) or a request object (`generate_content_async(llm_request)`). CostLint only looked at the call's own arguments.
 
-**Per rule, round 5 (blind):**
+**Per rule, rounds 5 and 6 (blind):**
 
 | Rule | Findings | Correct |
 |------|---------:|--------:|
-| CL003 missing output limit | 88 | 88 |
+| CL003 missing output limit | 129 | 125 |
 | CL002 prompt cache | 2 | 2 |
-| CL001 unbounded loop | 3 | 0 |
+| CL001 unbounded loop | 4 | 0 |
 
-**CL001 is the weakest rule.** Across rounds 4 and 5 it was wrong 9 times out of 9: each time a loop called something whose *name* looked like an LLM call but wasn't (`get_llm_router()`, `generate_table()`, `generate_gradient_frame()`, an IPC `client.send()`), or the loop was paced by a deadline, an input stream or a user prompt. Each case is fixed, but review CL001 findings before acting on them.
+**CL001 is the weakest rule.** Across rounds 4 to 6 it was wrong 10 times out of 10: each time a loop called something whose *name* looked like an LLM call but wasn't (`get_llm_router()`, `generate_table()`, `generate_gradient_frame()`, an IPC `client.send()`), or the loop was paced by a deadline, an input stream or a user prompt. Each case is fixed, but review CL001 findings before acting on them.
 
 ### What changed (each with a regression test)
 

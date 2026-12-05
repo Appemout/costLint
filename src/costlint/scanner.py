@@ -291,6 +291,8 @@ def _tokens(name: str) -> set[str]:
 def _name_suggests_llm_call(name: str) -> bool:
     """classify_ticket() or ask_llm() suggest an LLM call; get_llm_router(),
     prepare_llm_runtime() or generate_table() don't."""
+    if name[:1].isupper():
+        return False  # PromptHttpResponse(...), ChatMessage(...): building an object
     words = [w.lower() for w in re.split(r"[._\-]+", name) if w]
     toks = _tokens(name)
     if not toks & LLM_NAME_TOKENS:
@@ -526,6 +528,15 @@ class _CostLeakScanner(ast.NodeVisitor):
             if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
             and isinstance(n.value.value, str)
         }
+
+        # Names bound to test doubles: `self.api = DummyAPI()`, `client = MockClient()`.
+        self.mock_names: set[str] = set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and \
+                    _tokens(_full_name(n.value.func).rsplit(".", 1)[-1]) & MOCK_TOKENS:
+                for target in n.targets:
+                    if isinstance(target, (ast.Name, ast.Attribute)):
+                        self.mock_names.add(_full_name(target))
 
         # Functions in this module that (transitively) make an LLM call, so that a loop
         # calling e.g. `classify_ticket()` is recognised as an LLM loop.
@@ -1135,7 +1146,8 @@ class _CostLeakScanner(ast.NodeVisitor):
                     _tokens(_full_name(arg).rsplit(".", 1)[-1]) & REQUEST_ARG_TOKENS:
                 return True
         if isinstance(node.func, ast.Attribute):
-            if _tokens(_full_name(node.func.value)) & MOCK_TOKENS:
+            receiver = _full_name(node.func.value)
+            if _tokens(receiver) & MOCK_TOKENS or receiver in self.mock_names:
                 return True
             if node.func.attr in GEMINI_CHAT_FACTORIES and (
                 not self.uses_gemini_sdk or self.send_message_configured
