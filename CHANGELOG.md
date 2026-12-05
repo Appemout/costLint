@@ -25,7 +25,7 @@
 - Fixed: a file starting with a UTF-8 byte-order mark was silently skipped; deeply nested code could crash the scan; SyntaxWarnings about scanned code leaked into the output.
 - **Confidence levels.** Each finding shows how far its rule can be trusted (high, medium, low or unverified), measured in blind reviews. It appears in the terminal, the PR comment, `report.json` (`confidence`, `blocking`) and SARIF (`precision`).
 - **CL001 is low confidence and no longer blocks.** Unbounded-loop findings are still shown, but they don't fail `--fail-on-high` or the GitHub Action unless `strict = true` (or `--strict`) is set. It was wrong in all 10 of its recent blind findings.
-- **Two-model review:** Claude and OpenAI GPT independently re-labeled the 135 blind findings of rounds 5 and 6. They agreed on 97% of them (Cohen's kappa 0.84). After the maintainer decided the 4 disagreements, precision is 90% (strict) to 92% (decided findings). Image-only Gemini calls (`response_modalities=["IMAGE"]`), which both reviewers called false alarms, are no longer flagged.
+- **Two-model review:** Claude and OpenAI GPT independently re-labeled the 135 blind findings of rounds 5 and 6. They agreed on 97% of them (Cohen's kappa 0.84) and put precision at 89% (strict) to 93% (findings both decided). Image-only Gemini calls (`response_modalities=["IMAGE"]`), which both reviewers called false alarms, are no longer flagged.
 - Output built from scanned code escapes control characters, and CL004's explanation no longer echoes the model string into PR comments.
 
 **Changed**
