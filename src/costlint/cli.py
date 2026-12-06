@@ -12,7 +12,7 @@ from .config import Config, ConfigError, load_config, parse_rule_list, scan_opti
 from .models import ScanReport
 from .patcher import generate_patch
 from .sarif import write_sarif
-from .scanner import iter_python_files, scan_source_counted
+from .scanner import iter_python_files, scan_source_counted, unchecked_frameworks
 
 TABLE_WIDTH = 100
 CONFIDENCE_SHORT = {"high": "high", "medium": "med", "low": "low", "unverified": "unver"}
@@ -218,7 +218,7 @@ def _handle_scan(args) -> int:
         scan_root = Path.cwd()
 
     files, excluded = _collect_files(target_paths, config)
-    all_findings, ignored = _scan_files(files, config)
+    all_findings, ignored, frameworks = _scan_files(files, config)
 
     # Baselines and SARIF use paths relative to the current directory (the repository
     # root in CI), whatever was passed on the command line.
@@ -271,6 +271,7 @@ def _handle_scan(args) -> int:
         findings=findings,
         ignored_findings=ignored,
         baseline_findings=in_baseline,
+        unchecked_frameworks=frameworks,
         patches=patches,
     )
     if getattr(args, "sarif", None):
@@ -332,9 +333,11 @@ def _collect_files(target_paths: list[Path], config: Config) -> tuple[list[Path]
     return files, excluded
 
 
-def _scan_files(files: list[Path], config: Config) -> tuple[list, int]:
-    """Findings for the files, minus ignored rules, and how many were ignored."""
+def _scan_files(files: list[Path], config: Config) -> tuple[list, int, dict[str, int]]:
+    """Findings for the files, minus ignored rules; how many were ignored; and the
+    unchecked LLM frameworks the files import, with a file count for each."""
     findings, ignored = [], 0
+    frameworks: dict[str, int] = {}
     options = scan_options(config)
     for path in files:
         try:
@@ -343,12 +346,23 @@ def _scan_files(files: list[Path], config: Config) -> tuple[list, int]:
             continue  # unreadable file; keep scanning the rest
         kept, silenced = scan_source_counted(source, str(path), options)
         ignored += silenced
+        for name in unchecked_frameworks(source):
+            frameworks[name] = frameworks.get(name, 0) + 1
         for finding in kept:
             if finding.rule_id in config.ignore:
                 ignored += 1
             else:
                 findings.append(finding)
-    return findings, ignored
+    return findings, ignored, dict(sorted(frameworks.items()))
+
+
+def unchecked_note(frameworks: dict[str, int]) -> str:
+    """One sentence naming the frameworks whose LLM calls weren't checked, or ""."""
+    if not frameworks:
+        return ""
+    names = ", ".join(f"{name} ({count} file{'s' if count != 1 else ''})" for name, count in frameworks.items())
+    return (f"Not checked: LLM calls made through {names}. CostLint doesn't analyze "
+            "these frameworks yet, so this result doesn't cover them.")
 
 
 async def _generate_patches_async(findings_by_source: dict[str, list], model: str | None):
@@ -402,8 +416,14 @@ def _print_summary_table(report: ScanReport, excluded: int = 0):
         print(f"In baseline (not shown): {report.baseline_findings}")
     print()
 
+    note = unchecked_note(report.unchecked_frameworks)
     if not report.findings:
-        print("No cost leaks detected!")
+        if note:
+            print("No cost leaks detected in the LLM calls CostLint checks.")
+            print()
+            print(note)
+        else:
+            print("No cost leaks detected!")
         print()
         return
 
@@ -434,6 +454,9 @@ def _print_summary_table(report: ScanReport, excluded: int = 0):
             print(f"  {label}: {value}")
         print(f"  Fix:  {f.recommended_fix}")
     print()
+    if note:
+        print(note)
+        print()
     print("Silence a false alarm with `# costlint: ignore[RULE]` on the reported line.")
     print("=" * TABLE_WIDTH)
 
@@ -468,8 +491,13 @@ def _generate_pr_comment(report: ScanReport) -> str:
     """Generate a GitHub PR comment in markdown."""
     comment = "## CostLint Analysis Results\n\n"
 
+    note = unchecked_note(report.unchecked_frameworks)
     if not report.findings:
-        comment += f"✓ No cost leaks detected in {report.scanned_files} scanned file(s).\n"
+        if note:
+            comment += f"✓ No cost leaks detected in the LLM calls CostLint checks ({report.scanned_files} scanned file(s)).\n"
+            comment += f"\n> {note}\n"
+        else:
+            comment += f"✓ No cost leaks detected in {report.scanned_files} scanned file(s).\n"
         if report.baseline_findings:
             comment += f"\n{report.baseline_findings} finding(s) already in the baseline are not shown.\n"
         return comment
@@ -497,6 +525,9 @@ def _generate_pr_comment(report: ScanReport) -> str:
         for label, value in f.facts.items():
             comment += f"  - {label}: `{_md_inline(value)}`\n"
         comment += f"  - Fix: {f.recommended_fix}\n"
+
+    if note:
+        comment += f"\n> {note}\n"
 
     comment += (
         "\n<sub>CostLint reports what it finds in the code; it doesn't estimate dollar amounts. "

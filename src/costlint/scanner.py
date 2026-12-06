@@ -107,6 +107,58 @@ REQUEST_ARG_TOKENS = {"request", "req"}
 # Test doubles: no real request is made.
 MOCK_TOKENS = {"mock", "fake", "dummy", "stub"}
 
+# --- LangChain chat models (CL003) -----------------------------------------------------
+
+# LangChain chat model classes whose output limit is unset (None) unless max_tokens /
+# max_output_tokens is passed: every invoke(), stream() or agent step is then uncapped.
+# Not listed on purpose: ChatAnthropic (it sends a default max_tokens: 4096 in langchain-anthropic
+# 1.9), ChatOllama and other local runtimes (no per-token bill). ChatBedrock* isn't checked yet.
+LANGCHAIN_UNCAPPED_CHAT_MODELS = {
+    "ChatOpenAI", "AzureChatOpenAI", "ChatGoogleGenerativeAI", "ChatVertexAI", "ChatDeepSeek",
+    "ChatXAI", "ChatMistralAI", "ChatGroq", "ChatTogether", "ChatFireworks", "ChatPerplexity",
+}
+LANGCHAIN_GOOGLE_CHAT_MODELS = {"ChatGoogleGenerativeAI", "ChatVertexAI"}
+# langchain.chat_models.init_chat_model("openai:gpt-5.5", ...) builds one of the above.
+LANGCHAIN_INIT_CHAT_MODEL = "init_chat_model"
+# Providers whose LangChain models are capped by default or run locally.
+LANGCHAIN_EXEMPT_PROVIDERS = ("anthropic", "claude", "bedrock", "ollama", "huggingface", "llamacpp")
+# Runnable methods that can attach an output limit after the model is built:
+# llm.bind(max_tokens=200), llm.invoke(messages, max_tokens=200).
+LANGCHAIN_LIMIT_METHODS = {"bind", "invoke", "ainvoke", "stream", "astream", "batch", "abatch"}
+LOCAL_HOST_MARKERS = ("localhost", "127.0.0.1", "0.0.0.0", "host.docker.internal")
+
+# Frameworks whose LLM calls CostLint doesn't check yet. A file importing one is reported
+# so that "no findings" isn't read as "no problems" (display name -> import prefixes).
+UNCHECKED_FRAMEWORKS = {
+    "LlamaIndex": ("llama_index",),
+    "DSPy": ("dspy",),
+    "Haystack": ("haystack",),
+    "Semantic Kernel": ("semantic_kernel",),
+    "CrewAI": ("crewai",),
+    "Pydantic AI": ("pydantic_ai",),
+    "AutoGen": ("autogen", "autogen_agentchat", "autogen_ext"),
+    "smolagents": ("smolagents",),
+    "Agno": ("agno",),
+    "Mirascope": ("mirascope",),
+}
+_UNCHECKED_IMPORT = re.compile(
+    r"^[ \t]*(?:from|import)[ \t]+("
+    + "|".join(re.escape(p) for prefixes in UNCHECKED_FRAMEWORKS.values() for p in prefixes)
+    + r")(?:[.\s,]|$)",
+    re.MULTILINE,
+)
+
+
+def unchecked_frameworks(source_code: str) -> set[str]:
+    """Display names of the LLM frameworks imported by this source that CostLint can't check."""
+    found = set()
+    for match in _UNCHECKED_IMPORT.finditer(source_code):
+        module = match.group(1)
+        for name, prefixes in UNCHECKED_FRAMEWORKS.items():
+            if module in prefixes:
+                found.add(name)
+    return found
+
 # --- Dynamic content detection (CL002) -------------------------------------------------
 
 # A name is dynamic if its tokens contain every token of one of these hints.
@@ -607,6 +659,48 @@ class _CostLeakScanner(ast.NodeVisitor):
             for n in ast.walk(tree)
         )
 
+        # LangChain chat model classes imported in this file: local name -> class name, and
+        # module aliases (`import langchain_openai as lo` -> lo.ChatOpenAI(...)).
+        self.langchain_names: dict[str, str] = {}
+        self.langchain_modules: set[str] = set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.ImportFrom) and (n.module or "").startswith("langchain"):
+                for alias in n.names:
+                    if alias.name in LANGCHAIN_UNCAPPED_CHAT_MODELS or alias.name == LANGCHAIN_INIT_CHAT_MODEL:
+                        self.langchain_names[alias.asname or alias.name] = alias.name
+            elif isinstance(n, ast.Import):
+                for alias in n.names:
+                    if alias.name.startswith("langchain"):
+                        self.langchain_modules.add(alias.asname or alias.name)
+        # An output limit attached after construction: llm.bind(max_tokens=...) or
+        # llm.invoke(..., max_tokens=...). Rare, but then the model isn't uncapped.
+        self.langchain_limit_elsewhere = bool(self.langchain_names or self.langchain_modules) and any(
+            isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and n.func.attr in LANGCHAIN_LIMIT_METHODS
+            and any((k.arg is None and n.func.attr == "bind") or (k.arg and _is_output_limit_arg(k.arg, options))
+                    for k in n.keywords)
+            for n in ast.walk(tree)
+        )
+
+        # Models built and then replaced before use, e.g. a provider switch left in place:
+        #   model = ChatOpenAI(model="gpt-4o")
+        #   model = ChatAnthropic(model="claude-sonnet-5")
+        self.overwritten_calls: set[int] = set()
+        if self.langchain_names or self.langchain_modules:
+            for n in ast.walk(tree):
+                body = getattr(n, "body", None)
+                if not isinstance(body, list):
+                    continue
+                for stmt, nxt in zip(body, body[1:]):
+                    if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Call) \
+                            and len(stmt.targets) == 1 and isinstance(nxt, ast.Assign) and len(nxt.targets) == 1:
+                        name = _full_name(stmt.targets[0])
+                        if name and name == _full_name(nxt.targets[0]) and not any(
+                            _full_name(x) == name for x in ast.walk(nxt.value)
+                            if isinstance(x, (ast.Name, ast.Attribute))
+                        ):
+                            self.overwritten_calls.add(id(stmt.value))
+
         # Functions that (transitively) block on user input, e.g. a setup wizard calling input().
         self.local_input_functions: set[str] = set()
         changed = True
@@ -691,7 +785,95 @@ class _CostLeakScanner(ast.NodeVisitor):
                     "Output limit": "none",
                 },
             )
+        else:
+            chat_model = self._uncapped_langchain_model(node)
+            if chat_model:
+                self._add(
+                    "CL003", "Missing Output Token Limit", "medium", node,
+                    explanation=(
+                        f"LangChain chat model {chat_model} is created without an output limit, so every "
+                        "reply it generates (invoke, stream, chains, agents) is as long as the model decides."
+                    ),
+                    fix=(
+                        f"Pass an output limit when creating it: `{chat_model}(..., "
+                        + ("max_output_tokens" if chat_model in LANGCHAIN_GOOGLE_CHAT_MODELS else "max_tokens")
+                        + "=...)`."
+                    ),
+                    facts={
+                        "Call": f"{_full_name(node.func)}() (LangChain)",
+                        "Model": self._langchain_model_fact(node),
+                        "Output limit": "none",
+                    },
+                    # New detection: not yet measured in a blind review.
+                    confidence="medium",
+                )
         self.generic_visit(node)
+
+    def _langchain_class(self, node: ast.Call) -> str | None:
+        """The LangChain class (or init_chat_model) this call constructs, if any."""
+        func = node.func
+        if isinstance(func, ast.Name):
+            return self.langchain_names.get(func.id)
+        if isinstance(func, ast.Attribute) and _base_name(func) in self.langchain_modules:
+            if func.attr in LANGCHAIN_UNCAPPED_CHAT_MODELS or func.attr == LANGCHAIN_INIT_CHAT_MODEL:
+                return func.attr
+        return None
+
+    def _uncapped_langchain_model(self, node: ast.Call) -> str | None:
+        """Class name of a LangChain chat model built here with no output limit, else None."""
+        cls = self._langchain_class(node)
+        if cls is None or self.langchain_limit_elsewhere or id(node) in self.overwritten_calls:
+            return None
+        for keyword in node.keywords:
+            if keyword.arg is None:
+                return None  # **kwargs may carry the limit
+            if _is_output_limit_arg(keyword.arg, self.options):
+                return None
+            if keyword.arg in ("model_kwargs", "generation_config", "config") and _config_may_set_limit(keyword.value):
+                return None
+            if keyword.arg in ("base_url", "openai_api_base", "azure_endpoint") and \
+                    isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, str) and \
+                    any(m in keyword.value.value for m in LOCAL_HOST_MARKERS):
+                return None  # a local server (vLLM, LM Studio, Ollama's OpenAI API): no token bill
+        if cls == LANGCHAIN_INIT_CHAT_MODEL:
+            # Only judged when the provider is visible and isn't capped by default.
+            provider = self._init_chat_model_provider(node)
+            if provider is None or any(p in provider for p in LANGCHAIN_EXEMPT_PROVIDERS):
+                return None
+            if any(k.arg == "configurable_fields" for k in node.keywords):
+                return None
+        return cls
+
+    def _init_chat_model_provider(self, node: ast.Call) -> str | None:
+        """'openai:gpt-5.5' or model_provider="openai" -> the provider/model text, lowercased."""
+        texts = []
+        model = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "model"), None)
+        provider = next((k.value for k in node.keywords if k.arg == "model_provider"), None)
+        for value in (provider, model):
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                texts.append(value.value.lower())
+            elif isinstance(value, ast.Name):
+                known = self._local_strings.get(value.id) or self.variable_values.get(value.id)
+                if known:
+                    texts.append(known.lower())
+        if provider is not None and not texts:
+            return None  # provider set by a variable we can't read
+        if not texts:
+            return None
+        text = " ".join(texts)
+        # Without an explicit provider, LangChain infers it from the model name.
+        known_prefixes = ("gpt", "o1", "o3", "o4", "openai", "gemini", "google", "mistral", "deepseek",
+                          "grok", "xai", "groq", "together", "fireworks", "perplexity", "azure", "vertex",
+                          *LANGCHAIN_EXEMPT_PROVIDERS)
+        return text if any(p in text for p in known_prefixes) else None
+
+    def _langchain_model_fact(self, node: ast.Call) -> str:
+        fact = self._model_fact(node)
+        if fact == "not set in this call" and node.args:
+            value = node.args[0]
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                return value.value
+        return fact
 
     def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:
@@ -1287,6 +1469,7 @@ class _CostLeakScanner(ast.NodeVisitor):
         function_name: str | None = None,
         facts: dict[str, str] | None = None,
         metadata: dict[str, str] | None = None,
+        confidence: str | None = None,
     ) -> None:
         self.findings.append(
             Finding(
@@ -1300,7 +1483,7 @@ class _CostLeakScanner(ast.NodeVisitor):
                 snippet=self._get_snippet(node),
                 explanation=explanation,
                 recommended_fix=fix,
-                confidence=RULE_CONFIDENCE.get(rule_id, "medium"),
+                confidence=confidence or RULE_CONFIDENCE.get(rule_id, "medium"),
                 facts={label: _printable(value) for label, value in (facts or {}).items()},
                 metadata=metadata or {},
             )

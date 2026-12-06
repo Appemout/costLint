@@ -20,13 +20,15 @@
 |------|----------|-------|-----------------|
 | **CL001** | 🔴 High | A loop that calls an LLM/agent and can run forever: `while True`/`while 1`, `while not done` where `done` is never updated, or `for` over `itertools.count()`/`cycle()`, with no `max_turns`-style guard and either no `break`/`return`/`raise` or an `except` that swallows errors and retries (`except: continue`). Loops that wait on `input()`, a websocket or a work queue are human/work-paced and skipped | Bound the loop with a turn/attempt counter |
 | **CL002** | 🔴 High | A system prompt **built inside a function** (so per call) with per-request values (`datetime.now()`, `uuid4()`, `session_id`, …) in its **first 250 characters**: a `*system*`/`*instructions*` variable, a `system=`/`instructions=`/`system_instruction=` argument, or a `{"role": "system"}` message. This changes the cacheable prefix on every call. Module-level prompts (built once at import) and date-only values (`%Y-%m-%d`, `date.today()`, changing once a day) are not flagged | Keep the prompt prefix static; move dynamic values to the end or into the user message |
-| **CL003** | 🟡 Medium | Completion calls without `max_tokens`, `max_output_tokens`, `max_completion_tokens`, a `config=`/`generation_config=` object or `**kwargs`: OpenAI (`chat.completions.create`/`.parse`, `responses.create`, legacy `ChatCompletion.create`), Anthropic (`messages.create`), Gemini (`generate_content`, `chats.create`, `start_chat`), instructor, and LiteLLM (`completion`/`acompletion`) | Add an output limit sized to the expected reply |
+| **CL003** | 🟡 Medium | Completion calls without `max_tokens`, `max_output_tokens`, `max_completion_tokens`, a `config=`/`generation_config=` object or `**kwargs`: OpenAI (`chat.completions.create`/`.parse`, `responses.create`, legacy `ChatCompletion.create`), Anthropic (`messages.create`), Gemini (`generate_content`, `chats.create`, `start_chat`), instructor, and LiteLLM (`completion`/`acompletion`). Since the release after 0.4.0, also LangChain chat models built without a limit (`ChatOpenAI`, `AzureChatOpenAI`, `ChatGoogleGenerativeAI`, `ChatVertexAI`, `ChatDeepSeek`, `ChatXAI`, `ChatMistralAI`, `ChatGroq`, ..., and `init_chat_model` with a visible provider). `ChatAnthropic` (which sends a default limit) and local models such as `ChatOllama` are not flagged | Add an output limit sized to the expected reply |
 | **CL004** | 🟡 Medium | A flagship model (`opus`, `fable`, `mythos`, `astra`, `o1`, `o3`, `gpt-4.5`, `gpt-*-pro`, `ultra`, plus your `flagship-models`) in a lightweight function: one whose name says classify/route/tag/extract/parse/…, or one that is short (≤15 lines) with a single LLM call and no loops | If quality allows, use the provider's small tier (a Haiku-, mini- or Flash-class model) |
 | **CL005** | 🟢 Low | A browser-automation MCP server package or command (e.g. `@playwright/mcp`, `puppeteer-mcp-server`, `@modelcontextprotocol/server-puppeteer`, `chrome-devtools-mcp`), reported once per file. Informational: it can't tell whether the agent only reads pages | If pages are only read, use a plain HTTP fetch tool |
 
 All rules are heuristics. They are tuned to avoid noise, but they will sometimes miss leaks or flag intended code. See [real-world testing](https://github.com/Appemout/costLint/blob/main/docs/REAL_WORLD_TESTING.md) for results on 74 open-source AI repos (37,000+ files). On code it hadn't been tuned on, two independent AI reviewers (Claude and GPT, agreeing at Cohen's kappa 0.84) found **89 to 93% of findings correct** in the latest blind rounds. Every false alarm found was fixed and covered by a regression test.
 
-Each finding shows its rule's **confidence**: CL003 is *high*, CL002 and CL005 are *medium*, CL004 is *unverified* (not yet seen in real code) and CL001 is *low*. Low-confidence findings are shown but don't fail `--fail-on-high` or the GitHub Action; set `strict = true` (or `--strict`) to make them block too.
+Each finding shows its rule's **confidence**: CL003 is *high* (its LangChain checks, added later, are *medium* until they have been through a blind review), CL002 and CL005 are *medium*, CL004 is *unverified* (not yet seen in real code) and CL001 is *low*. Low-confidence findings are shown but don't fail `--fail-on-high` or the GitHub Action; set `strict = true` (or `--strict`) to make them block too.
+
+CostLint doesn't analyze LLM calls made through LlamaIndex, DSPy, Haystack, Semantic Kernel, CrewAI, Pydantic AI, AutoGen, smolagents, Agno or Mirascope yet. Since the release after 0.4.0, when scanned files import one of them, the result says so, so that "no findings" isn't read as "no problems" in those calls.
 
 ---
 
@@ -169,7 +171,7 @@ repos:
       - id: costlint
 ```
 
-The commit is blocked only by high-severity findings. Set `args: []` on the hook to report without blocking. `[tool.costlint]` settings apply.
+The commit is blocked only by high-severity findings. Since the release after 0.4.0, every finding is printed, also when the hook passes (in 0.4.0, a passing hook prints nothing). Set `args: []` on the hook to report without blocking. `[tool.costlint]` settings apply.
 
 ### `costlint scan` options
 

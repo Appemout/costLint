@@ -11,7 +11,7 @@ from datetime import datetime
 
 import streamlit as st
 
-from costlint.scanner import scan_source, scan_path
+from costlint.scanner import scan_source, scan_path, unchecked_frameworks
 from costlint.patcher import generate_patch
 from costlint.models import Finding, PatchResult
 
@@ -142,10 +142,16 @@ def render_metrics_cards(findings: list[Finding]):
     )
 
 
-def render_findings_list(findings: list[Finding]):
+def render_findings_list(findings: list[Finding], unchecked: list[str] | None = None):
     """Render detailed findings list with expandable details."""
+    if unchecked:
+        st.warning(
+            f"Not checked: LLM calls made through {', '.join(unchecked)}. CostLint doesn't analyze "
+            "these frameworks yet, so this result doesn't cover them."
+        )
     if not findings:
-        st.info("✅ No cost leaks detected!")
+        st.info("✅ No cost leaks detected in the LLM calls CostLint checks." if unchecked
+                else "✅ No cost leaks detected!")
         return
     
     st.subheader(f"🔍 Detected Issues ({len(findings)})")
@@ -432,6 +438,7 @@ def main():
                     # Store in session state for persistence
                     st.session_state.findings = enriched_findings
                     st.session_state.scan_results = enriched_findings
+                    st.session_state.unchecked = sorted(unchecked_frameworks(code_input))
 
                     # Generate patch in BOTH dry-run and live modes when findings exist
                     if enriched_findings:
@@ -472,7 +479,7 @@ def main():
         render_metrics_cards(findings)
         
         st.markdown("---")
-        render_findings_list(findings)
+        render_findings_list(findings, st.session_state.get("unchecked"))
         
         # Always render patch viewer if patch result exists
         if st.session_state.patch_result:
