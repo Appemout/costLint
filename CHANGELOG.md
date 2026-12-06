@@ -9,6 +9,7 @@ Found by using CostLint the way a developer would, on two apps it had never seen
 - **Frameworks CostLint can't check are named.** When scanned files import LlamaIndex, DSPy, Haystack, Semantic Kernel, CrewAI, Pydantic AI, AutoGen, smolagents, Agno or Mirascope, the terminal, the web UI, `report.json` (`unchecked_frameworks`) and the PR comment (when the action posts or updates one) say that those calls weren't analyzed, instead of a plain "No cost leaks detected!".
 
 **Fixed**
+- **CL005** no longer reports catalogs of MCP servers as configured servers: a package name used as a dict key (risk databases, fixture catalogs), an entry in a list of three or more MCP packages (supply-chain allowlists, detection lists), or a data file such as `npm-playwright-mcp.json`. Launch configs (`"args": ["-y", "@playwright/mcp@latest"]`) are still reported. On a fresh sample of 30 findings from 590 GitHub files, 25 (83%) were real browser MCP configurations. See docs/REAL_WORLD_TESTING.md.
 - The pre-commit hook printed nothing when it passed, so medium-severity findings such as CL003 were never seen at commit time. It now always shows its findings (`verbose: true`).
 
 ## 0.4.0

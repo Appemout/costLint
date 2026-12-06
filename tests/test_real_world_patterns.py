@@ -525,3 +525,27 @@ while True:
     bot.send_message(chat_id, "ping")
 '''
     assert rules(code) == []
+
+
+# ---------------------------------------------------------------- CL005 catalogs (GitHub search, 2026-12-06)
+
+@pytest.mark.parametrize("code", [
+    # MCP-SENTINEL: a list of known packages to check a supply chain against
+    'KNOWN = ["@modelcontextprotocol/server-github", "@modelcontextprotocol/server-puppeteer", "mcp-server-git"]\n',
+    # prismor: browser servers to recognise in a hosting platform
+    'BROWSER_SERVERS = ("@playwright/mcp", "playwright-mcp", "puppeteer", "@modelcontextprotocol/server-puppeteer")\n',
+    # agent-discover-scanner / MCPAudit: risk database keyed by package
+    'RISKS = {"microsoft/playwright-mcp": {"risk": "medium"}}\n',
+    'CATALOG = {"npm:@playwright/mcp@0.0.76": "npm-playwright-mcp.json"}\n',
+])
+def test_cl005_catalogs_of_mcp_servers_are_not_configs(code):
+    assert [f.rule_id for f in scan_source(code)] == []
+
+
+@pytest.mark.parametrize("code", [
+    'cfg = {"playwright": {"command": "npx", "args": ["-y", "@playwright/mcp@latest", "--headless"]}}\n',
+    'subprocess.run(["npx", "@browsermcp/mcp@latest", "--execute", c])\n',
+    'servers = {"fs": {"args": ["@modelcontextprotocol/server-filesystem"]}, "web": {"args": ["@playwright/mcp"]}}\n',
+])
+def test_cl005_launch_configs_are_still_flagged(code):
+    assert [f.rule_id for f in scan_source(code)] == ["CL005"]

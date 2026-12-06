@@ -2,6 +2,25 @@
 
 CostLint's rules are heuristics, so we measured them on real code rather than only on unit tests. This page records how, what we found, what we fixed, and the numbers, including the unflattering ones.
 
+## Unreleased: CL005 on 590 GitHub files (2026-12-06)
+
+CL005 had 5 findings in the 86 test repos. We searched GitHub for the browser MCP server packages (`@playwright/mcp`, `chrome-devtools-mcp`, `@modelcontextprotocol/server-puppeteer`, `@browsermcp/mcp`, `mcp-server-playwright`, `@browserbasehq/mcp`, `hyperbrowser-mcp`, `@executeautomation/playwright-mcp-server`) and downloaded 590 Python files. CL005 reported 430 of them, too many to read, so we judged random samples. The question for each finding was CL005's own claim: does this code configure or launch a browser MCP server? (The judge was Claude.)
+
+| Sample | Findings shown by `costlint scan` | Correct |
+|---|---:|---:|
+| 1: 40 random findings, before the fix (9 were in test files, which `costlint scan` skips) | 31 | 26 (84%) |
+| 2: 30 new random findings, after the fix | 30 | 25 (83%) |
+
+**Fixed after sample 1:** all 5 false alarms in it were catalogs: lists of MCP packages kept by security scanners or registries, and package names used as dict keys. CL005 now skips those. A launch config names one package in its arguments, while a catalog lists several. Sample 2 was drawn after the fix, so it measures the fix rather than what it was tuned on.
+
+**The 5 false alarms in sample 2:** a version-file name (`playwright-mcp-version`), a display label in a version report, an allowed-providers list, a self-test of an npm classifier, and a marketplace catalog where each entry is a separate dict. They aren't fixed: telling a label from a config needs more context than one string.
+
+**Recall:** of the 160 downloaded files CL005 stayed silent on, those checked mentioned the servers only in docstrings, comments, print messages or documentation sentences, which CL005 skips on purpose. One real miss: a server launched by its binary path (`/app/node_modules/.bin/playwright-mcp`).
+
+**What a correct finding means.** A browser MCP server is configured, which costs many tokens per step (page snapshots). It is a cost problem only if the agent just reads pages, which CL005 can't tell. So CL005 stays *medium* confidence.
+
+**No regression:** the 5 CL005 findings in the 86 test repos are unchanged.
+
 ## Unreleased: LangChain chat models (2026-12-06)
 
 **How the gap was found.** We used CostLint as a developer would on two apps it had never seen: an OpenAI tutoring app (one correct CL003 finding) and virattt/ai-hedge-fund, a LangChain app. The finance app got "No cost leaks detected!", yet its `max_tokens=4096` was passed only to `ChatAnthropic`: the OpenAI, DeepSeek, Gemini, xAI and Kimi models were uncapped. CostLint didn't know LangChain, which is how many applications call LLMs, and random-repo rounds hadn't shown this because most of those repos call the SDKs directly.
