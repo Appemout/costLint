@@ -5,6 +5,7 @@ import io
 import os
 import re
 import string
+import sys
 import threading
 import tokenize
 import warnings
@@ -586,24 +587,56 @@ def scan_source_counted(
     source_code: str, file_path: str = "<input>", options: ScanOptions | None = None
 ) -> tuple[list[Finding], int]:
     """Like scan_source, but also returns how many findings `# costlint: ignore` silenced."""
+    result = scan_file_source(source_code, file_path, options)
+    return result.findings, result.ignored
+
+
+@dataclass
+class FileScan:
+    """The result of scanning one file's source."""
+
+    findings: list[Finding]
+    ignored: int = 0  # findings silenced by `# costlint: ignore`
+    skipped: str = ""  # why the file couldn't be checked; "" when it was
+
+
+NUL_BYTES_REASON = "contains NUL bytes, so it isn't Python source"
+
+
+def _syntax_error_text(error: SyntaxError) -> str:
+    where = f"line {error.lineno}: " if error.lineno else ""
+    return f"syntax error ({where}{error.msg})"
+
+
+def scan_file_source(
+    source_code: str, file_path: str = "<input>", options: ScanOptions | None = None
+) -> FileScan:
+    """Scan source code, and say why when it can't be checked (`skipped`), so that a
+    file CostLint couldn't parse isn't mistaken for one without findings."""
     # A UTF-8 byte-order mark (added by some Windows editors) is not valid Python source
     # text once decoded; without this, such files would silently produce no findings.
     source_code = source_code.removeprefix("\ufeff")
     try:
         tree = _parse(source_code)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        # ValueError: NUL bytes. RecursionError/MemoryError: pathologically deep nesting.
-        return [], 0
+    except SyntaxError as e:
+        if "null bytes" in str(e.msg):  # Python 3.12+; older versions raise ValueError
+            return FileScan([], skipped=NUL_BYTES_REASON)
+        return FileScan([], skipped=_syntax_error_text(e))
+    except ValueError:
+        return FileScan([], skipped=NUL_BYTES_REASON)
+    except (RecursionError, MemoryError):
+        return FileScan([], skipped="nested too deeply to parse")
 
     try:
         scanner = _CostLeakScanner(source_code, file_path, tree, options or DEFAULT_OPTIONS)
         scanner.visit(tree)
     except RecursionError:
-        return [], 0  # nesting too deep for the rule helpers; skip the file rather than crash
+        # Nesting too deep for the rule helpers: skip the file rather than crash.
+        return FileScan([], skipped="nested too deeply to analyze")
     findings = sorted(scanner.findings, key=lambda f: (f.line_number, f.rule_id))
     ignores = _ignore_comments(source_code)
     kept = [f for f in findings if not _is_ignored(f, ignores)]
-    return kept, len(findings) - len(kept)
+    return FileScan(kept, ignored=len(findings) - len(kept))
 
 
 def scan_path(target_path: str, options: ScanOptions | None = None) -> list[Finding]:

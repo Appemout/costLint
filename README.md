@@ -196,7 +196,7 @@ The commit is blocked only by high-severity findings. Since 0.5.0, every finding
 `--runs` and `--pricing` were removed in 0.4.0 along with the dollar estimates. They are still accepted, with a warning, so existing scripts don't break.
 
 Files written to `--out`:
-- `report.json`: every finding with its facts, and how many findings were ignored.
+- `report.json`: every finding with its facts, how many findings were ignored, and the files that couldn't be parsed or read (`skipped_files`), with the reason.
 - `pr_comment.md`: the Markdown used for PR comments.
 - With `--fix`, `<name>.patch` and `<name>_patched.py` for each patched file. `<name>` is the file's path with `/` replaced by `__`, so `src/agent.py` becomes `src__agent.patch`.
 

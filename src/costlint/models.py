@@ -60,4 +60,7 @@ class ScanReport(BaseModel):
     # LLM frameworks CostLint doesn't check yet, with how many scanned files import each.
     # Their calls aren't covered, so an empty result doesn't mean those calls are fine.
     unchecked_frameworks: dict[str, int] = Field(default_factory=dict)
+    # Files that couldn't be checked (syntax error, unreadable, ...): path -> reason.
+    # They count in scanned_files but have no findings, whatever their code holds.
+    skipped_files: dict[str, str] = Field(default_factory=dict)
     patches: list[PatchResult] = Field(default_factory=list)
