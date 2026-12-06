@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Fixed** (from blind round 8, 18 new repos: 28 findings, 22 correct (79%) before these fixes; see docs/REAL_WORLD_TESTING.md)
+- **CL003** no longer flags LiteLLM calls to self-hosted runtimes: models starting with `ollama/`, `ollama_chat/`, `hosted_vllm/`, `vllm/`, `lm_studio/` or `llamafile/`, and `huggingface/` models sent to your own `api_base`. They have no per-token bill.
+- **CL001** counts `self.session.prompt()` (prompt_toolkit's `PromptSession`) as waiting for the user, and no longer flags a loop inside `try: ... except StopIteration:`, which reads a stream to its end.
+
 ## 0.5.0
 
 LangChain support, and fewer false alarms in every rule except CL003. The LangChain gap was found by using CostLint the way a developer would, on two apps it had never seen (a LangChain finance agent and an OpenAI tutoring app). The rule fixes come from targeted searches of real code: 761 GitHub files for CL002, 590 for CL005, and every flagship-model call in the 86 test repos for CL004. The measured numbers, including the weak ones, are in docs/REAL_WORLD_TESTING.md.

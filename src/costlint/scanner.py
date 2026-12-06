@@ -128,6 +128,8 @@ LANGCHAIN_EXEMPT_PROVIDERS = ("anthropic", "claude", "bedrock", "ollama", "huggi
 # Runnable methods that can attach an output limit after the model is built:
 # llm.bind(max_tokens=200), llm.invoke(messages, max_tokens=200).
 LANGCHAIN_LIMIT_METHODS = {"bind", "invoke", "ainvoke", "stream", "astream", "batch", "abatch"}
+# LiteLLM model prefixes that route to a runtime you host yourself (no per-token bill).
+LITELLM_LOCAL_PREFIXES = ("ollama/", "ollama_chat/", "hosted_vllm/", "vllm/", "lm_studio/", "llamafile/")
 LOCAL_HOST_MARKERS = ("localhost", "127.0.0.1", "0.0.0.0", "host.docker.internal")
 
 # Frameworks whose LLM calls CostLint doesn't check yet. A file importing one is reported
@@ -381,6 +383,17 @@ def _name_suggests_llm_call(name: str) -> bool:
     return not toks & NON_LLM_NAME_TOKENS
 
 
+def _leading_text(node: ast.expr) -> str:
+    """The literal text a string expression starts with: "ollama/" in "ollama/" + name."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _leading_text(node.left)
+    if isinstance(node, ast.JoinedStr) and node.values and isinstance(node.values[0], ast.Constant):
+        return str(node.values[0].value)
+    return ""
+
+
 def _is_mcp_package(value: object) -> bool:
     """A string shaped like an MCP server package: @playwright/mcp, mcp-server-git, ..."""
     if not isinstance(value, str) or len(value) > 120 or not _PACKAGE_LIKE.match(value.lower()):
@@ -605,6 +618,12 @@ def scan_path(target_path: str, options: ScanOptions | None = None) -> list[Find
     return findings
 
 
+def _catches(handler: ast.ExceptHandler, name: str) -> bool:
+    """True if `except` names the exception, alone or in a tuple."""
+    types = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    return any(t is not None and _full_name(t).rsplit(".", 1)[-1] == name for t in types)
+
+
 def _is_absence_check(test: ast.expr) -> bool:
     """`x is None`, `not x`, `not any(...)`, `not a or not b`: true only until something is
     set up. Not `user.is_admin and not debug`, where `not` is one condition among others."""
@@ -698,6 +717,14 @@ class _CostLeakScanner(ast.NodeVisitor):
         # running them: a dict key, or one entry in a list of several MCP packages. A launch
         # config names one package in its args: ["-y", "@playwright/mcp@latest", "--headless"].
         self._catalog_ids: set[int] = set()
+        # Loops inside `try: ... except StopIteration:`: they read an iterator to its end.
+        self._ends_at_stop_iteration: set[int] = set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Try) and any(_catches(h, "StopIteration") for h in n.handlers):
+                for stmt in n.body:
+                    self._ends_at_stop_iteration.update(
+                        id(x) for x in ast.walk(stmt) if isinstance(x, (ast.While, ast.For, ast.AsyncFor))
+                    )
         for n in ast.walk(tree):
             if isinstance(n, ast.Dict):
                 self._catalog_ids.update(id(k) for k in n.keys if isinstance(k, ast.Constant))
@@ -1026,6 +1053,8 @@ class _CostLeakScanner(ast.NodeVisitor):
     def _check_unbounded_loop(self, node: ast.While | ast.For | ast.AsyncFor) -> None:
         if not self._loop_runs_forever(node) or self._has_turn_guard(node):
             return
+        if id(node) in self._ends_at_stop_iteration:
+            return  # reads an iterator until StopIteration ends it: bounded by the stream
         calls = [n for n in _walk_shallow(node) if isinstance(n, ast.Call)]
         if not any(self._is_llm_call(n) for n in calls):
             return
@@ -1068,6 +1097,8 @@ class _CostLeakScanner(ast.NodeVisitor):
         name = _full_name(node.func)
         if name in USER_INPUT_CALLS or name.endswith("Prompt.ask"):
             return True
+        if name.endswith((".session.prompt", ".session.prompt_async")):
+            return True  # self.session = PromptSession(); self.session.prompt(...)
         local = getattr(self, "local_input_functions", set())
         if isinstance(node.func, ast.Name) and node.func.id in local:
             return True
@@ -1596,6 +1627,12 @@ class _CostLeakScanner(ast.NodeVisitor):
                 return True
             if arg == "mock_response":
                 return True
+            if arg == "model" and _leading_text(keyword.value).startswith(LITELLM_LOCAL_PREFIXES):
+                return True  # completion(model="ollama/" + name): a local runtime, no token bill
+            if arg == "model" and _leading_text(keyword.value).startswith("huggingface/") and any(
+                k.arg in ("api_base", "base_url") for k in node.keywords
+            ):
+                return True  # a Hugging Face model on your own endpoint (TGI): billed by the hour
         for arg in node.args:
             if isinstance(arg, (ast.Name, ast.Attribute)) and \
                     _tokens(_full_name(arg).rsplit(".", 1)[-1]) & REQUEST_ARG_TOKENS:
