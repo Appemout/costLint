@@ -2,6 +2,26 @@
 
 CostLint's rules are heuristics, so we measured them on real code rather than only on unit tests. This page records how, what we found, what we fixed, and the numbers, including the unflattering ones.
 
+## 0.5.0: blind round 8 (2026-12-06)
+
+The released 0.5.0 (installed from PyPI) scanned 18 repos it had never seen: AI-Scientist, OpenManus, LightRAG, screenshot-to-code, gptme, AIOS, MindSearch, owl, suna, AGiXT, opengpts, graphiti, Upsonic, Langchain-Chatchat, openai/evals, magentic-ui, AI-Researcher and RD-Agent (about 6,000 Python files). We read the code around every finding. The judge was Claude, not an independent reviewer.
+
+| Rule | Findings | Correct |
+|---|---:|---:|
+| CL003 | 25 | 22 (88%) |
+| CL001 | 3 | 0 |
+| CL002, CL004, CL005 | 0 | - |
+| **All** | **28** | **22 (79%)** |
+
+These are the numbers before any fix. Correct CL003 findings included a `deepseek-reasoner` branch without `max_tokens` while the other branches set it (AI-Scientist), `max_tokens` commented out (AI-Researcher), and a server whose `MAX_TOKENS` defaults to `None` (Langchain-Chatchat). Some correct findings matter little: health-check calls (RD-Agent) and duplicated copies of one file (AI-Researcher).
+
+**The 6 false alarms, all fixed after the round (each with a regression test in `tests/test_blind8_patterns.py`):**
+- CL003 ×3 (AIOS): LiteLLM calls to self-hosted runtimes, `completion(model="ollama/" + name)`, `"hosted_vllm/" + name`, and `"huggingface/" + name` with an `api_base`. You pay for the machine, not per token. CL003 now skips LiteLLM models starting with `ollama/`, `ollama_chat/`, `hosted_vllm/`, `vllm/`, `lm_studio/` or `llamafile/`, and `huggingface/` models sent to your own `api_base`.
+- CL001 ×2 (AIOS): a chat loop that waits at `self.session.prompt()`, prompt_toolkit's `PromptSession`, so a person types every turn. CL001 now counts `*.session.prompt()` as waiting for the user.
+- CL001 ×1 (gptme): `while True: yield next(gen)` inside `try: ... except StopIteration:` reads a stream to its end, so it is bounded. CL001 now skips loops inside a `try` that catches `StopIteration`.
+
+After the fixes, round 8 has 22 findings, all judged correct. That is the number the fixes were tuned on, so it is not a fair precision measure; the next blind round will be.
+
 ## 0.5.0: CL005 on 590 GitHub files (2026-12-06)
 
 CL005 had 5 findings in the 86 test repos. We searched GitHub for the browser MCP server packages (`@playwright/mcp`, `chrome-devtools-mcp`, `@modelcontextprotocol/server-puppeteer`, `@browsermcp/mcp`, `mcp-server-playwright`, `@browserbasehq/mcp`, `hyperbrowser-mcp`, `@executeautomation/playwright-mcp-server`) and downloaded 590 Python files. CL005 reported 430 of them, too many to read, so we judged random samples. The question for each finding was CL005's own claim: does this code configure or launch a browser MCP server? (The judge was Claude.)
