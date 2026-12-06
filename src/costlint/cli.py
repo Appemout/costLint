@@ -12,7 +12,7 @@ from .config import Config, ConfigError, load_config, parse_rule_list, scan_opti
 from .models import ScanReport
 from .patcher import generate_patch
 from .sarif import write_sarif
-from .scanner import iter_python_files, scan_file_source, unchecked_frameworks
+from .scanner import iter_python_files, read_source, scan_file_source, unchecked_frameworks
 
 TABLE_WIDTH = 100
 CONFIDENCE_SHORT = {"high": "high", "medium": "med", "low": "low", "unverified": "unver"}
@@ -352,7 +352,7 @@ def _scan_files(files: list[Path], config: Config) -> tuple[list, int, dict[str,
     options = scan_options(config)
     for path in files:
         try:
-            source = path.read_text(encoding="utf-8-sig", errors="replace")
+            source = read_source(path)
         except OSError as e:
             skipped[str(path)] = f"can't be read ({e.strerror or type(e).__name__})"
             continue  # keep scanning the rest

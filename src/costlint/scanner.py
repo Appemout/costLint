@@ -581,14 +581,22 @@ def iter_python_files(target_path: str | Path) -> Iterator[Path]:
         return
     if not target.is_dir():
         return
-    for root, dirs, files in os.walk(target):
+    # On Windows, walk the \\?\ form so folders deeper than 260 characters aren't silently
+    # skipped, and give back paths in the form the caller passed.
+    long_root = _windows_long_path(target)
+    for root, dirs, files in os.walk(long_root or target):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        if long_root:
+            rel = os.path.relpath(root, long_root)
+            base = target if rel == "." else target / rel
+        else:
+            base = Path(root)
         for name in sorted(files):
             if not name.endswith(".py"):
                 continue
             if name.startswith("test_") or name.endswith("_test.py"):
                 continue
-            yield Path(root) / name
+            yield base / name
 
 
 # Python 3.10/3.11 build the AST recursively in C with no depth check, so a pathological
@@ -697,12 +705,39 @@ def scan_file_source(
     return FileScan(kept, ignored=len(findings) - len(kept))
 
 
+def _windows_long_path(path: str | Path) -> str | None:
+    r"""The \\?\ form of a local path on Windows, which opens paths of 260 or more characters
+    even when long paths aren't enabled for the system (the default). None elsewhere, and for
+    UNC or already-prefixed paths."""
+    if os.name != "nt":
+        return None
+    full = os.path.abspath(path)
+    if full.startswith("\\\\"):
+        return None
+    return "\\\\?\\" + full
+
+
+def read_source(path: Path) -> str:
+    """A Python file's text, also for a long path on Windows (see _windows_long_path)."""
+    try:
+        return path.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        long_path = _windows_long_path(path)
+        if long_path is None:
+            raise
+        try:
+            return Path(long_path).read_text(encoding="utf-8-sig", errors="replace")
+        except OSError:
+            pass
+        raise
+
+
 def scan_path(target_path: str, options: ScanOptions | None = None) -> list[Finding]:
     """Scan a file or directory tree (see iter_python_files for what is included)."""
     findings: list[Finding] = []
     for file_path in iter_python_files(target_path):
         try:
-            source_code = file_path.read_text(encoding="utf-8-sig", errors="replace")
+            source_code = read_source(file_path)
         except OSError:
             continue  # unreadable file; keep scanning the rest
         findings.extend(scan_source(source_code, str(file_path), options))
