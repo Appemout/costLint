@@ -2,6 +2,18 @@
 
 CostLint's rules are heuristics, so we measured them on real code rather than only on unit tests. This page records how, what we found, what we fixed, and the numbers, including the unflattering ones.
 
+## Where each rule stands (2026-12-06)
+
+| Rule | Confidence | Latest measurement | Default |
+|---|---|---|---|
+| CL003 missing output limit | high | 88% (22 of 25), blind round 8; 91 to 95% in rounds 5 and 6 | on |
+| CL002 prompt cache | medium | 53% real cost problems (8 of 15), targeted GitHub search | on |
+| CL005 browser MCP | medium | 83% real configurations (25 of 30), targeted GitHub search | on |
+| CL004 flagship model | unverified | one real-world finding so far | on |
+| CL001 runaway loop | low | 0 of 13 correct, blind rounds 4 to 8 | **off** (turn on with `enable`) |
+
+Most numbers were judged by Claude, not by independent reviewers; rounds 5 and 6 were also labeled by GPT (Cohen's kappa 0.84). The sections below give each measurement, newest first.
+
 ## 0.5.0: blind round 8 (2026-12-06)
 
 The released 0.5.0 (installed from PyPI) scanned 18 repos it had never seen: AI-Scientist, OpenManus, LightRAG, screenshot-to-code, gptme, AIOS, MindSearch, owl, suna, AGiXT, opengpts, graphiti, Upsonic, Langchain-Chatchat, openai/evals, magentic-ui, AI-Researcher and RD-Agent (about 6,000 Python files). We read the code around every finding. The judge was Claude, not an independent reviewer.
@@ -35,7 +47,7 @@ CL005 had 5 findings in the 86 test repos. We searched GitHub for the browser MC
 
 **The 5 false alarms in sample 2:** a version-file name (`playwright-mcp-version`), a display label in a version report, an allowed-providers list, a self-test of an npm classifier, and a marketplace catalog where each entry is a separate dict. They aren't fixed: telling a label from a config needs more context than one string.
 
-**Recall:** of the 160 downloaded files CL005 stayed silent on, those checked mentioned the servers only in docstrings, comments, print messages or documentation sentences, which CL005 skips on purpose. One real miss: a server launched by its binary path (`/app/node_modules/.bin/playwright-mcp`).
+**Recall:** of the 160 downloaded files CL005 stayed silent on, those checked mentioned the servers only in docstrings, comments, print messages or documentation sentences, which CL005 skips on purpose. One real miss: a server launched by its binary path (`/app/node_modules/.bin/playwright-mcp`). This is fixed after 0.5.0.
 
 **What a correct finding means.** A browser MCP server is configured, which costs many tokens per step (page snapshots). It is a cost problem only if the agent just reads pages, which CL005 can't tell. So CL005 stays *medium* confidence.
 
@@ -93,7 +105,7 @@ CL004 had never fired on real code, so we went looking for the code it is meant 
 
 The one false alarm was a `ChatOpenAI` that is replaced by a `ChatAnthropic` on the next line and never used. Models replaced before use are now skipped. The 107 findings in the earlier repos are concentrated: 35 come from one pattern repeated in JARVIS, and 10 each from langgraph and agno examples.
 
-**Not flagged on purpose, and checked in the new apps:** limits passed as `max_tokens=config[...]` or through `**kwargs` (deer-flow), `init_chat_model(..., max_tokens=...)` (chat-langchain) and `ChatOllama` (local-deep-researcher). Known misses: `init_chat_model(model=name)` whose provider isn't visible in the file, subclasses of the chat models, and models built in another file.
+**Not flagged on purpose, and checked in the new apps:** limits passed as `max_tokens=config[...]` or through `**kwargs` (deer-flow), `init_chat_model(..., max_tokens=...)` (chat-langchain) and `ChatOllama` (local-deep-researcher). Known misses: `init_chat_model(model=name)` whose provider isn't visible in the file, and models built in another file. After 0.5.0, subclasses defined in the same file and the Bedrock classes are covered (see the changelog); a subclass defined in another file is still missed.
 
 **No regression:** all 74 earlier repos were rescanned, and all 313 earlier findings are unchanged.
 

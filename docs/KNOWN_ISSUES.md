@@ -1,5 +1,7 @@
 # CostLint — Known Issues Register
 
+> **Historical.** This register records the first audit (0.2.0, November 2026) and how each issue was fixed. The dollar figures below come from estimates that 0.4.0 removed ([COST_MODEL.md](COST_MODEL.md)). For the current accuracy of each rule and its known limits, see [REAL_WORLD_TESTING.md](REAL_WORLD_TESTING.md) and the [changelog](../CHANGELOG.md); new problems go to [GitHub issues](https://github.com/Appemout/costLint/issues).
+
 Audit of `main` @ `2ff1af4` (2026-11-29). Baseline: 29/29 tests pass; `costlint scan samples/bad_support_agent.py --no-ai` reports 4 findings / $660 → $130.53.
 
 Each issue has a stable ID used by [FIX_PLAN.md](FIX_PLAN.md).
