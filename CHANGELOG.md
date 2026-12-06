@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 Found by using CostLint the way a developer would, on two apps it had never seen (a LangChain finance agent and an OpenAI tutoring app).
 

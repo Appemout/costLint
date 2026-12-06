@@ -2,7 +2,7 @@
 
 CostLint's rules are heuristics, so we measured them on real code rather than only on unit tests. This page records how, what we found, what we fixed, and the numbers, including the unflattering ones.
 
-## Unreleased: CL005 on 590 GitHub files (2026-12-06)
+## 0.5.0: CL005 on 590 GitHub files (2026-12-06)
 
 CL005 had 5 findings in the 86 test repos. We searched GitHub for the browser MCP server packages (`@playwright/mcp`, `chrome-devtools-mcp`, `@modelcontextprotocol/server-puppeteer`, `@browsermcp/mcp`, `mcp-server-playwright`, `@browserbasehq/mcp`, `hyperbrowser-mcp`, `@executeautomation/playwright-mcp-server`) and downloaded 590 Python files. CL005 reported 430 of them, too many to read, so we judged random samples. The question for each finding was CL005's own claim: does this code configure or launch a browser MCP server? (The judge was Claude.)
 
@@ -21,7 +21,7 @@ CL005 had 5 findings in the 86 test repos. We searched GitHub for the browser MC
 
 **No regression:** the 5 CL005 findings in the 86 test repos are unchanged.
 
-## Unreleased: CL002 on 761 GitHub files (2026-12-06)
+## 0.5.0: CL002 on 761 GitHub files (2026-12-06)
 
 CL002 had only 2 findings in the 86 test repos, too few to measure. So we searched GitHub for code that puts the time, a date or an ID in a system prompt (8 queries, 761 Python files downloaded) and judged every CL002 finding by reading the code around it. As before, the judge was Claude, not an independent reviewer.
 
@@ -48,7 +48,7 @@ The first two causes are fixed, and 5 of the 7 built-once cases, each with a reg
 
 CL002 stays *medium* confidence: 53% is not good enough for *high*, and 15 findings is a small sample.
 
-## Unreleased: looking for real CL004 cases (2026-12-06)
+## 0.5.0: looking for real CL004 cases (2026-12-06)
 
 CL004 had never fired on real code, so we went looking for the code it is meant to catch instead of waiting for it.
 
@@ -57,7 +57,7 @@ CL004 had never fired on real code, so we went looking for the code it is meant 
 
 **What this means.** We found no case that CL004 misses, and no false alarm. Developers seem to put flagship models where heavy work happens, or choose the model in configuration that a single file doesn't show. CL004 stays *unverified*: it is correct on what we could find, but has almost no real-world findings to measure. The only one so far turned up later, in the 761 files downloaded for CL002 (see that section): trace-cortex's `extract_context()` runs `claude-opus-4-5` on every captured text to extract JSON. A smaller model is worth trying there, but whether it is good enough depends on the output quality, so we count it as plausible, not proven. One bug did show up: the `ultra` pattern matched `nemotron-3-ultra` (pipecat's Fireworks default) and `stable-image-ultra` (a Bedrock image model). It now matches only Gemini Ultra names. This search only sees models written in the code; models chosen in a config file or another module aren't covered.
 
-## Unreleased: LangChain chat models (2026-12-06)
+## 0.5.0: LangChain chat models (2026-12-06)
 
 **How the gap was found.** We used CostLint as a developer would on two apps it had never seen: an OpenAI tutoring app (one correct CL003 finding) and virattt/ai-hedge-fund, a LangChain app. The finance app got "No cost leaks detected!", yet its `max_tokens=4096` was passed only to `ChatAnthropic`: the OpenAI, DeepSeek, Gemini, xAI and Kimi models were uncapped. CostLint didn't know LangChain, which is how many applications call LLMs, and random-repo rounds hadn't shown this because most of those repos call the SDKs directly.
 
