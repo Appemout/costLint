@@ -47,7 +47,7 @@ CL005 had 5 findings in the 86 test repos. We searched GitHub for the browser MC
 
 **The 5 false alarms in sample 2:** a version-file name (`playwright-mcp-version`), a display label in a version report, an allowed-providers list, a self-test of an npm classifier, and a marketplace catalog where each entry is a separate dict. They aren't fixed: telling a label from a config needs more context than one string.
 
-**Recall:** of the 160 downloaded files CL005 stayed silent on, those checked mentioned the servers only in docstrings, comments, print messages or documentation sentences, which CL005 skips on purpose. One real miss: a server launched by its binary path (`/app/node_modules/.bin/playwright-mcp`).
+**Recall:** of the 160 downloaded files CL005 stayed silent on, those checked mentioned the servers only in docstrings, comments, print messages or documentation sentences, which CL005 skips on purpose. One real miss: a server launched by its binary path (`/app/node_modules/.bin/playwright-mcp`). This is fixed after 0.5.0.
 
 **What a correct finding means.** A browser MCP server is configured, which costs many tokens per step (page snapshots). It is a cost problem only if the agent just reads pages, which CL005 can't tell. So CL005 stays *medium* confidence.
 
@@ -105,7 +105,7 @@ CL004 had never fired on real code, so we went looking for the code it is meant 
 
 The one false alarm was a `ChatOpenAI` that is replaced by a `ChatAnthropic` on the next line and never used. Models replaced before use are now skipped. The 107 findings in the earlier repos are concentrated: 35 come from one pattern repeated in JARVIS, and 10 each from langgraph and agno examples.
 
-**Not flagged on purpose, and checked in the new apps:** limits passed as `max_tokens=config[...]` or through `**kwargs` (deer-flow), `init_chat_model(..., max_tokens=...)` (chat-langchain) and `ChatOllama` (local-deep-researcher). Known misses: `init_chat_model(model=name)` whose provider isn't visible in the file, subclasses of the chat models, and models built in another file.
+**Not flagged on purpose, and checked in the new apps:** limits passed as `max_tokens=config[...]` or through `**kwargs` (deer-flow), `init_chat_model(..., max_tokens=...)` (chat-langchain) and `ChatOllama` (local-deep-researcher). Known misses: `init_chat_model(model=name)` whose provider isn't visible in the file, and models built in another file. After 0.5.0, subclasses defined in the same file and the Bedrock classes are covered (see the changelog); a subclass defined in another file is still missed.
 
 **No regression:** all 74 earlier repos were rescanned, and all 313 earlier findings are unchanged.
 
