@@ -211,7 +211,7 @@ OUTPUT_LIMIT_ARG_MARKERS = (
 #   high        at least 90% correct, on 50+ reviewed findings
 #   medium      correct in review so far, but on few findings
 #   low         under half correct in recent blind rounds: shown, but doesn't block by default
-#   unverified  hasn't fired on real-world code yet
+#   unverified  too few real-world findings to measure (CL004: one so far)
 RULE_CONFIDENCE = {
     "CL001": "low",
     "CL002": "medium",
@@ -605,13 +605,15 @@ def scan_path(target_path: str, options: ScanOptions | None = None) -> list[Find
 
 
 def _is_absence_check(test: ast.expr) -> bool:
-    """`x is None`, `not x`, `not any(...)`: true only until something is set up."""
-    for n in ast.walk(test):
-        if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.Not):
-            return True
-        if (isinstance(n, ast.Compare) and any(isinstance(op, ast.Is) for op in n.ops)
-                and any(isinstance(c, ast.Constant) and c.value is None for c in n.comparators)):
-            return True
+    """`x is None`, `not x`, `not any(...)`, `not a or not b`: true only until something is
+    set up. Not `user.is_admin and not debug`, where `not` is one condition among others."""
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        return True
+    if (isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], ast.Is)
+            and isinstance(test.comparators[0], ast.Constant) and test.comparators[0].value is None):
+        return True
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or):
+        return all(_is_absence_check(v) for v in test.values)
     return False
 
 
