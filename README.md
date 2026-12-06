@@ -24,7 +24,7 @@
 | **CL004** | 🟡 Medium | A flagship model (`opus`, `fable`, `mythos`, `astra`, `o1`, `o3`, `gpt-4.5`, `gpt-*-pro`, Gemini Ultra, plus your `flagship-models`) in a lightweight function: one whose name says classify/route/tag/extract/parse/…, or one that is short (≤15 lines) with a single LLM call and no loops | If quality allows, use the provider's small tier (a Haiku-, mini- or Flash-class model) |
 | **CL005** | 🟢 Low | A browser-automation MCP server package or command (e.g. `@playwright/mcp`, `puppeteer-mcp-server`, `@modelcontextprotocol/server-puppeteer`, `chrome-devtools-mcp`), reported once per file. Since 0.5.0, catalogs that only list servers (dict keys, lists of several MCP packages) are not reported. Informational: it can't tell whether the agent only reads pages | If pages are only read, use a plain HTTP fetch tool |
 
-All rules are heuristics. They are tuned to avoid noise, but they will sometimes miss leaks or flag intended code. See [real-world testing](https://github.com/Appemout/costLint/blob/main/docs/REAL_WORLD_TESTING.md) for results on 74 open-source AI repos (37,000+ files). On code it hadn't been tuned on, two independent AI reviewers (Claude and GPT, agreeing at Cohen's kappa 0.84) found **89 to 93% of findings correct** in the latest blind rounds. Every false alarm found was fixed and covered by a regression test.
+All rules are heuristics. They are tuned to avoid noise, but they will sometimes miss leaks or flag intended code. See [real-world testing](https://github.com/Appemout/costLint/blob/main/docs/REAL_WORLD_TESTING.md) for results on 74 open-source AI repos (37,000+ files). On code it hadn't been tuned on, two independent AI reviewers (Claude and GPT, agreeing at Cohen's kappa 0.84) found **89 to 93% of findings correct** in the latest blind rounds. Almost all of those findings were CL003, which is also most of what CostLint reports. The other rules are less certain: in 0.5.0's targeted searches, 53% of CL002 findings were real cost problems (15 findings) and 83% of CL005 findings were real browser MCP configurations (30 sampled); CL001 and CL004 have too few real-world findings to measure. These were judged by Claude, not by independent reviewers. Every false alarm we could fix without context from outside the file was fixed and covered by a regression test.
 
 Each finding shows its rule's **confidence**: CL003 is *high* (its LangChain checks, added later, are *medium* until they have been through a blind review), CL002 and CL005 are *medium*, CL004 is *unverified* (one real-world finding so far, too few to measure) and CL001 is *low*. Low-confidence findings are shown but don't fail `--fail-on-high` or the GitHub Action; set `strict = true` (or `--strict`) to make them block too.
 
@@ -71,18 +71,19 @@ Output for the bundled leaky sample:
 ```
 COST LEAK FINDINGS:
 ----------------------------------------------------------------------------------------------------
-Rule    Severity Line   File                         Title
+Rule    Severity Conf.  Line   File                         Title
 ----------------------------------------------------------------------------------------------------
-CL002   [HIGH]   25     samples/bad_support_agent.py Broken Prompt Cache Prefix
-CL003   [MED]    31     samples/bad_support_agent.py Missing Output Token Limit
-CL004   [MED]    32     samples/bad_support_agent.py Over-Provisioned Flagship Model in Lightweight Function
-CL001   [HIGH]   55     samples/bad_support_agent.py Unbounded Agent / Tool Retry Loop
+CL002   [HIGH]   med    25     samples/bad_support_agent.py Broken Prompt Cache Prefix
+CL003   [MED]    high   31     samples/bad_support_agent.py Missing Output Token Limit
+CL004   [MED]    unver  32     samples/bad_support_agent.py Over-Provisioned Flagship Model in Lightweight Function
+CL001   [HIGH]   low    55     samples/bad_support_agent.py Unbounded Agent / Tool Retry Loop
 
 ====================================================================================================
 DETAILS
 ====================================================================================================
 
 CL002  samples/bad_support_agent.py:25  Broken Prompt Cache Prefix
+  Confidence: medium (usually right in review, but under 90% or on few findings; check before acting)
   Why:  System prompt has dynamic content in its first 250 characters, invalidating the prompt cache prefix on every call.
   Changing value: datetime.now()
   Position in prompt: character 14
@@ -90,6 +91,7 @@ CL002  samples/bad_support_agent.py:25  Broken Prompt Cache Prefix
   Fix:  Move dynamic content (times, IDs) to the end of the prompt or into the user message; keep the prefix static.
 
 CL003  samples/bad_support_agent.py:31  Missing Output Token Limit
+  Confidence: high (at least 90% correct in blind reviews)
   Why:  LLM call has no output token limit, so the length (and cost) of every reply is decided by the model, up to its maximum.
   Call: client.chat.completions.create()
   Model: claude-opus-5.5
