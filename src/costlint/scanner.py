@@ -209,7 +209,8 @@ OUTPUT_LIMIT_ARG_MARKERS = (
 # How far each rule's findings can be trusted, from blind reviews on code CostLint wasn't
 # tuned on (docs/REAL_WORLD_TESTING.md):
 #   high        at least 90% correct, on 50+ reviewed findings
-#   medium      correct in review so far, but on few findings
+#   medium      usually right in review, but under 90% or on few findings
+#               (0.5.0: CL002 53% real problems on 15 findings, CL005 83% on 30)
 #   low         under half correct in recent blind rounds: shown, but doesn't block by default
 #   unverified  too few real-world findings to measure (CL004: one so far)
 RULE_CONFIDENCE = {

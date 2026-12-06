@@ -2,7 +2,7 @@
 
 ## 0.5.0
 
-Found by using CostLint the way a developer would, on two apps it had never seen (a LangChain finance agent and an OpenAI tutoring app).
+LangChain support, and fewer false alarms in every rule except CL003. The LangChain gap was found by using CostLint the way a developer would, on two apps it had never seen (a LangChain finance agent and an OpenAI tutoring app). The rule fixes come from targeted searches of real code: 761 GitHub files for CL002, 590 for CL005, and every flagship-model call in the 86 test repos for CL004. The measured numbers, including the weak ones, are in docs/REAL_WORLD_TESTING.md.
 
 **New**
 - **LangChain support (CL003).** Chat models built without an output limit are flagged: `ChatOpenAI`, `AzureChatOpenAI`, `ChatGoogleGenerativeAI`, `ChatVertexAI`, `ChatDeepSeek`, `ChatXAI`, `ChatMistralAI`, `ChatGroq`, `ChatTogether`, `ChatFireworks`, `ChatPerplexity`, and `init_chat_model` when the provider is visible. Not flagged: `ChatAnthropic` (it sends a default limit: `max_tokens=4096` in langchain-anthropic 1.9), local models (`ChatOllama`, a `localhost` base URL), models whose limit is set through `model_kwargs`, `**kwargs`, `.bind(max_tokens=...)` or `.invoke(..., max_tokens=...)`, and models replaced before use. These findings are *medium* confidence until they've had a blind review. Before this, a LangChain app got "No cost leaks detected!" even with uncapped models.
