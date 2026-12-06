@@ -3,6 +3,7 @@
     [tool.costlint]
     exclude = ["examples", "scripts/*.py"]   # paths not to scan
     ignore = ["CL005"]                       # rules to turn off
+    enable = ["CL001"]                       # experimental rules to turn on (off by default)
     baseline = ".costlint-baseline.json"     # report only findings not in this file
     llm-calls = ["think", "client.respond"]  # your own / new SDKs' LLM calls
     flagship-models = ["gpt-7-titan"]        # expensive models CL004 should know about
@@ -24,8 +25,12 @@ else:  # pragma: no cover - exercised on Python 3.10 only
     import tomli as tomllib
 
 RULE_IDS = ("CL001", "CL002", "CL003", "CL004", "CL005")
+# Experimental rules: not run unless turned on with `enable` / --enable. CL001 was wrong in
+# all 13 of its findings in blind rounds 4 to 8, so it is off until it is reworked.
+DEFAULT_OFF_RULES = frozenset({"CL001"})
 KNOWN_KEYS = {
-    "exclude", "ignore", "baseline", "llm-calls", "flagship-models", "output-limit-args", "strict",
+    "exclude", "ignore", "enable", "baseline", "llm-calls", "flagship-models", "output-limit-args",
+    "strict",
 }
 
 
@@ -38,12 +43,17 @@ class Config:
     root: Path = field(default_factory=Path.cwd)
     exclude: list[str] = field(default_factory=list)
     ignore: set[str] = field(default_factory=set)
+    enable: set[str] = field(default_factory=set)  # experimental rules turned on
     baseline: Path | None = None  # resolved against the config's directory
     llm_calls: list[str] = field(default_factory=list)
     flagship_models: list[str] = field(default_factory=list)
     output_limit_args: list[str] = field(default_factory=list)
     strict: bool = False
     source: Path | None = None  # the pyproject.toml the settings came from
+
+    def is_off(self, rule_id: str) -> bool:
+        """True for an experimental rule that hasn't been turned on with `enable`."""
+        return rule_id in DEFAULT_OFF_RULES and rule_id not in self.enable
 
     def is_excluded(self, path: str | Path) -> bool:
         """True if the path matches an `exclude` pattern.
@@ -121,12 +131,16 @@ def load_config(path: str | Path | None = None, start: Path | None = None) -> Co
     bad = ignore - set(RULE_IDS)
     if bad:
         raise ConfigError(f"{source}: unknown rule(s) in ignore: {', '.join(sorted(bad))}")
+    enable = {r.upper() for r in _string_list(table, "enable", source)}
+    bad = enable - set(RULE_IDS)
+    if bad:
+        raise ConfigError(f"{source}: unknown rule(s) in enable: {', '.join(sorted(bad))}")
     baseline = table.get("baseline")
     if baseline is not None and (not isinstance(baseline, str) or not baseline.strip()):
         raise ConfigError(f"{source}: [tool.costlint] baseline must be a file path")
     root = source.resolve().parent
     return Config(
-        root=root, exclude=exclude, ignore=ignore, source=source,
+        root=root, exclude=exclude, ignore=ignore, enable=enable, source=source,
         baseline=root / baseline if baseline else None,
         llm_calls=_string_list(table, "llm-calls", source),
         flagship_models=_string_list(table, "flagship-models", source),

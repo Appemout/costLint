@@ -69,6 +69,8 @@ jobs:
         run: |
           costlint --version
           costlint scan samples/bad_support_agent.py | tee scan.txt
-          grep -q "Found 4 cost leak findings" scan.txt
+          grep -q "Found 3 cost leak findings" scan.txt
+          # CL001 is experimental and off by default; enabled, it adds the sample's runaway loop.
+          costlint scan samples/bad_support_agent.py --enable CL001 | grep -q "Found 4 cost leak findings"
           ! grep -q '[$]' scan.txt
           costlint scan samples/clean_support_agent.py --fail-on-high

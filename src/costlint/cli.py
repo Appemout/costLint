@@ -64,6 +64,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Comma-separated rules to turn off, e.g. CL005 (added to the config's ignore list)",
     )
     scan_parser.add_argument(
+        "--enable",
+        metavar="RULES",
+        help="Comma-separated experimental rules to turn on, e.g. CL001 (off by default; added to "
+             "the config's enable list)",
+    )
+    scan_parser.add_argument(
         "--fix",
         action="store_true",
         help=(
@@ -115,7 +121,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan_parser.add_argument(
         "--strict",
         action="store_true",
-        help="Let low-confidence rules (currently CL001) block too (also: strict = true in [tool.costlint])",
+        help="Let low-confidence rules (CL001, when enabled) block too (also: strict = true in [tool.costlint])",
     )
 
     ui_parser = subparsers.add_parser("ui", help='Open the web UI in your browser (needs "costlint[ui]")')
@@ -199,6 +205,8 @@ def _handle_scan(args) -> int:
         config = load_config(getattr(args, "config", None))
         if getattr(args, "ignore", None):
             config.ignore |= parse_rule_list(args.ignore)
+        if getattr(args, "enable", None):
+            config.enable |= parse_rule_list(args.enable)
     except ConfigError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
@@ -356,6 +364,8 @@ def _scan_files(files: list[Path], config: Config) -> tuple[list, int, dict[str,
         for name in unchecked_frameworks(source):
             frameworks[name] = frameworks.get(name, 0) + 1
         for finding in kept:
+            if config.is_off(finding.rule_id):
+                continue  # experimental rule not turned on: as if it hadn't run
             if finding.rule_id in config.ignore:
                 ignored += 1
             else:

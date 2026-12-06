@@ -138,7 +138,7 @@ def test_fail_on_high_still_writes_reports_before_failing(tmp_path, monkeypatch)
     monkeypatch.chdir(tmp_path)
     (tmp_path / "agent.py").write_text("while True:\n    client.run(agent=a, messages=m)\n")
     with pytest.raises(SystemExit) as exc:
-        cli.main(["scan", "agent.py", "--no-ai", "--fail-on-high", "--strict", "--out", "rep"])
+        cli.main(["scan", "agent.py", "--no-ai", "--enable", "CL001", "--fail-on-high", "--strict", "--out", "rep"])
     assert exc.value.code == 1 and (tmp_path / "rep" / "pr_comment.md").exists()
 
 
@@ -147,7 +147,7 @@ def test_low_confidence_high_findings_do_not_fail_without_strict(tmp_path, monke
     monkeypatch.chdir(tmp_path)
     (tmp_path / "agent.py").write_text("while True:\n    client.run(agent=a, messages=m)\n")
     with pytest.raises(SystemExit) as exc:
-        cli.main(["scan", "agent.py", "--fail-on-high", "--out", "rep"])
+        cli.main(["scan", "agent.py", "--enable", "CL001", "--fail-on-high", "--out", "rep"])
     assert exc.value.code == 0
     out = capsys.readouterr().out
     assert "CL001" in out and "don't fail the check" in out
@@ -159,7 +159,7 @@ def test_low_confidence_high_findings_do_not_fail_without_strict(tmp_path, monke
 
 def test_strict_setting_in_pyproject_makes_low_confidence_block(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "pyproject.toml").write_text("[tool.costlint]\nstrict = true\n")
+    (tmp_path / "pyproject.toml").write_text('[tool.costlint]\nstrict = true\nenable = ["CL001"]\n')
     (tmp_path / "agent.py").write_text("while True:\n    client.run(agent=a, messages=m)\n")
     with pytest.raises(SystemExit) as exc:
         cli.main(["scan", "agent.py", "--fail-on-high"])

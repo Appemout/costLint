@@ -25,6 +25,7 @@ def scan_args(tmp_path, targets=(), **kw):
         target_paths=[str(t) for t in targets], files_from=None, runs=None, pricing=None,
         no_ai=True, model=None, out=None, fail_on_high=False, config=None, ignore=None,
         sarif=None, baseline=None, write_baseline=None,
+        enable="CL001",  # the tests use CL001 + CL003 findings
     )
     for k, v in kw.items():
         setattr(ns, k, v)
