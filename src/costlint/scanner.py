@@ -66,11 +66,13 @@ NON_LLM_TOKENS = {
     "kafka", "socket", "smtp", "ftp", "queue", "cursor", "subprocess", "process", "pool",
     "executor", "thread",
 }
-# Whole-word tokens in a bare function name that suggest it calls an LLM.
+# Whole-word tokens in the name of a function *not defined in the scanned file* that say it
+# calls an LLM: gpt_call(), ask_llm(), call_openai(). Task words (classify, generate, prompt,
+# chat, ...) aren't enough on their own: in blind reviews they named non-LLM functions far more
+# often than LLM ones (generate_table, generate_gradient_frame, _text_mode's prompt). A function
+# defined in the file counts when it makes an LLM call itself (local_llm_functions).
 LLM_NAME_TOKENS = {
-    "classify", "generate", "invoke", "chat", "ask", "predict", "infer", "inference", "prompt",
-    "llm", "agent", "summarize", "summarise", "gpt", "claude", "openai", "anthropic", "gemini",
-    "copilot",
+    "llm", "llms", "gpt", "claude", "openai", "anthropic", "gemini", "copilot",
 }
 UTILITY_FUNCS = {
     "max", "min", "sum", "len", "abs", "round", "divmod", "str", "format", "type", "isinstance",
@@ -931,6 +933,8 @@ class _CostLeakScanner(ast.NodeVisitor):
         if any(self._waits_for_input(n) for n in calls):
             return  # paced by a human or a work queue, not a runaway agent loop
         if not self._has_exit(node.body):
+            if self._sleeps_every_pass(node.body):
+                return  # a scheduled job or monitor (work, then sleep), not a runaway loop
             explanation = (
                 "Loop that calls an LLM/agent has no exit and no maximum turn/retry guard, "
                 "so it can run (and bill) indefinitely."
@@ -996,6 +1000,21 @@ class _CostLeakScanner(ast.NodeVisitor):
                 retries = any(isinstance(n, ast.Continue) for n in cls._loop_level_nodes(handler.body))
                 if retries or body_exits:
                     return True
+        return False
+
+    @classmethod
+    def _sleeps_every_pass(cls, body: list[ast.stmt]) -> bool:
+        """True if the loop sleeps outside its error handlers, e.g. `work(); time.sleep(60)`.
+        A sleep only in an `except` block is a retry backoff, not a schedule."""
+        stack: list[ast.AST] = list(body)
+        while stack:
+            node = stack.pop()
+            if isinstance(node, (ast.ExceptHandler, ast.For, ast.AsyncFor, ast.While, ast.FunctionDef,
+                                 ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda, ast.If)):
+                continue  # not every pass: handlers, nested loops, conditional branches
+            if isinstance(node, ast.Call) and _full_name(node.func).rsplit(".", 1)[-1] == "sleep":
+                return True
+            stack.extend(ast.iter_child_nodes(node))
         return False
 
     @staticmethod

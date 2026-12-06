@@ -9,6 +9,7 @@ Found by using CostLint the way a developer would, on two apps it had never seen
 - **Frameworks CostLint can't check are named.** When scanned files import LlamaIndex, DSPy, Haystack, Semantic Kernel, CrewAI, Pydantic AI, AutoGen, smolagents, Agno or Mirascope, the terminal, the web UI, `report.json` (`unchecked_frameworks`) and the PR comment (when the action posts or updates one) say that those calls weren't analyzed, instead of a plain "No cost leaks detected!".
 
 **Fixed**
+- **CL001 guesses less.** A function defined outside the scanned file now counts as an LLM call by its name only when the name has a provider word (`gpt_call`, `ask_llm`, `call_openai`). Task words such as `classify`, `generate`, `prompt` or `chat` no longer count on their own: in blind reviews they named non-LLM functions more often than LLM ones. Functions defined in the scanned file still count when they call a model. A `while True` loop that sleeps on every pass (a scheduled job or monitor) is no longer reported; a retry loop that sleeps only after an error still is. On the test repos, CL001 went from 6 findings to 5: one false alarm (a blockchain monitor loop) is gone. CL001 stays *low* confidence until a blind round measures it again.
 - The pre-commit hook printed nothing when it passed, so medium-severity findings such as CL003 were never seen at commit time. It now always shows its findings (`verbose: true`).
 
 ## 0.4.0
