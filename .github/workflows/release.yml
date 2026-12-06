@@ -51,7 +51,8 @@ jobs:
           python -m venv /tmp/smoke
           /tmp/smoke/bin/pip install dist/*.whl
           /tmp/smoke/bin/costlint scan samples/bad_support_agent.py --no-ai --out /tmp/smoke-out | tee /tmp/smoke.txt
-          grep -q "Found 4 cost leak findings" /tmp/smoke.txt
+          grep -q "Found 3 cost leak findings" /tmp/smoke.txt   # CL001 is off by default
+          /tmp/smoke/bin/costlint scan samples/bad_support_agent.py --enable CL001 | grep -q "Found 4 cost leak findings"
           ! grep -q '[$]' /tmp/smoke.txt   # facts only, no dollar estimates (0.4.0)
           test "$(/tmp/smoke/bin/costlint --version)" = "costlint ${GITHUB_REF_NAME#v}"
           # A plain scan must stay terminal-only: no files or folders in the project
