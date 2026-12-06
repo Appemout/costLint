@@ -24,7 +24,7 @@
 | **CL004** | 🟡 Medium | A flagship model (`opus`, `fable`, `mythos`, `astra`, `o1`, `o3`, `gpt-4.5`, `gpt-*-pro`, Gemini Ultra, plus your `flagship-models`) in a lightweight function: one whose name says classify/route/tag/extract/parse/…, or one that is short (≤15 lines) with a single LLM call and no loops | If quality allows, use the provider's small tier (a Haiku-, mini- or Flash-class model) |
 | **CL005** | 🟢 Low | A browser-automation MCP server package or command (e.g. `@playwright/mcp`, `puppeteer-mcp-server`, `@modelcontextprotocol/server-puppeteer`, `chrome-devtools-mcp`), reported once per file. Since 0.5.0, catalogs that only list servers (dict keys, lists of several MCP packages) are not reported. Informational: it can't tell whether the agent only reads pages | If pages are only read, use a plain HTTP fetch tool |
 
-All rules are heuristics. They are tuned to avoid noise, but they will sometimes miss leaks or flag intended code. See [real-world testing](https://github.com/Appemout/costLint/blob/main/docs/REAL_WORLD_TESTING.md) for results on 74 open-source AI repos (37,000+ files). On code it hadn't been tuned on, two independent AI reviewers (Claude and GPT, agreeing at Cohen's kappa 0.84) found **89 to 93% of findings correct** in the latest blind rounds. Almost all of those findings were CL003, which is also most of what CostLint reports. The other rules are less certain: in 0.5.0's targeted searches, 53% of CL002 findings were real cost problems (15 findings) and 83% of CL005 findings were real browser MCP configurations (30 sampled); CL004 has too few real-world findings to measure, and CL001 was wrong in all 13 of its findings in blind rounds 4 to 8. These were judged by Claude, not by independent reviewers. Every false alarm we could fix without context from outside the file was fixed and covered by a regression test.
+All rules are heuristics. They are tuned to avoid noise, but they will sometimes miss leaks or flag intended code. See [real-world testing](https://github.com/Appemout/costLint/blob/main/docs/REAL_WORLD_TESTING.md) for results on 104 open-source AI repos (about 42,500 Python files, not counting tests). On code it hadn't been tuned on, two independent AI reviewers (Claude and GPT, agreeing at Cohen's kappa 0.84) found **89 to 93% of findings correct** in blind rounds 5 and 6. In blind round 8 (18 new repos, scanned with 0.5.0 from PyPI), **22 of 25 CL003 findings (88%)** were correct, judged by Claude. Almost all findings are CL003, which is also most of what CostLint reports. The other rules are less certain: in 0.5.0's targeted searches, 53% of CL002 findings were real cost problems (15 findings) and 83% of CL005 findings were real browser MCP configurations (30 sampled); CL004 has too few real-world findings to measure, and CL001 was wrong in all 13 of its findings in blind rounds 4 to 8. These were judged by Claude, not by independent reviewers. Every false alarm we could fix without context from outside the file was fixed and covered by a regression test.
 
 Each finding shows its rule's **confidence**: CL003 is *high* (its LangChain checks, added later, are *medium* until they have been through a blind review), CL002 and CL005 are *medium*, CL004 is *unverified* (one real-world finding so far, too few to measure) and CL001 is *low*.
 
@@ -314,7 +314,7 @@ print(patch.unified_diff)
 
 ```bash
 pip install -e ".[dev]"
-pytest -q                 # 357 tests, all offline (the Copilot SDK is faked)
+pytest -q                 # all offline (the Copilot SDK is faked)
 python -m py_compile app.py src/costlint/app.py
 ```
 
@@ -335,7 +335,7 @@ costLint/
 ├── tests/
 └── docs/
     ├── COST_MODEL.md   # why CostLint shows facts, not dollar estimates
-    ├── REAL_WORLD_TESTING.md # results on 33 public agent repos
+    ├── REAL_WORLD_TESTING.md # how accurate each rule is on real repos, round by round
     ├── RELEASING.md    # how to publish to PyPI
     ├── KNOWN_ISSUES.md # issue register and resolutions
     ├── FIX_PLAN.md
