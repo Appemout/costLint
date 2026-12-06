@@ -119,8 +119,55 @@ def test_cl001_name_heuristic_skips_getters_and_non_llm_nouns(call):
 
 
 def test_cl001_name_heuristic_still_counts_llm_helpers():
-    code = "def run(t):\n    while True:\n        classify_ticket(t)\n"
+    """Provider words in an imported helper's name count: babyagi's gpt_call(prompt)."""
+    for helper in ("gpt_call(t)", "ask_llm(t)", "call_openai(t)", "claude_complete(t)"):
+        code = f"def run(t):\n    while True:\n        {helper}\n"
+        assert rules(code) == ["CL001"], helper
+
+
+def test_cl001_task_words_alone_dont_make_an_llm_call():
+    """classify_ticket() defined elsewhere may or may not call a model: not counted by name.
+    Defined in the same file and calling a model, it is (call graph)."""
+    unknown = "def run(t):\n    while True:\n        classify_ticket(t)\n"
+    assert rules(unknown) == []
+    local = (
+        "def classify_ticket(t):\n"
+        "    return client.messages.create(model='m', max_tokens=5, messages=[t])\n"
+        "def run(t):\n    while True:\n        classify_ticket(t)\n"
+    )
+    assert rules(local) == ["CL001"]
+
+
+def test_cl001_scheduled_monitor_loop_is_not_runaway():
+    """swarms eth monitor: analyse new transactions, then sleep; meant to run forever."""
+    code = (
+        "async def monitor(self):\n"
+        "    while True:\n"
+        "        try:\n"
+        "            for tx in self.w3.eth.get_block('latest').transactions:\n"
+        "                print(self.agent.run(str(tx)))\n"
+        "            await asyncio.sleep(1)\n"
+        "        except Exception:\n"
+        "            await asyncio.sleep(1)\n"
+    )
+    assert rules(code) == []
+
+
+def test_cl001_retry_loop_with_backoff_is_still_flagged():
+    """babyagi: retry the model until its output parses, forever. A sleep doesn't bound it."""
+    code = (
+        "def check(prompt):\n"
+        "    while True:\n"
+        "        response = gpt_call(prompt)\n"
+        "        try:\n"
+        "            return json.loads(response)\n"
+        "        except Exception:\n"
+        "            time.sleep(1)\n"
+        "            continue\n"
+    )
     assert rules(code) == ["CL001"]
+    no_exit = "def chat(llm, h):\n    while True:\n        h.append(llm.invoke(h))\n        if h:\n            time.sleep(1)\n"
+    assert rules(no_exit) == ["CL001"]  # a sleep inside an if doesn't pace every pass
 
 
 def test_cl001_deadline_bounds_a_retry_loop():
@@ -222,5 +269,17 @@ def test_class_instantiation_is_not_an_llm_call_by_name():
         "    while True:\n"
         "        data = http.get('/prompts')\n"
         "        resp = PromptHttpResponse(**data)\n"
+    )
+    assert rules(code) == []
+
+
+def test_cl001_completion_callback_is_not_an_llm_call():
+    """pipecat mock server: an audio loop awaits futures made by completion_callback()."""
+    code = (
+        "async def drain(self):\n"
+        "    while True:\n"
+        "        fut = loop.create_future()\n"
+        "        self.src.write_frames(b'', completion=completion_callback(fut))\n"
+        "        await fut\n"
     )
     assert rules(code) == []
