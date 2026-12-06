@@ -28,14 +28,16 @@ def test_known_output_limit_spellings_are_limits(arg):
 
 @pytest.mark.parametrize(
     "model", ["claude-opus-5.5", "claude-fable-5-2", "claude-mythos-5.1", "gpt-6-astra",
-              "gpt-5.5-pro", "o3-pro", "gemini-ultra"],
+              "gpt-5.5-pro", "o3-pro", "gemini-ultra", "gemini-1.0-ultra"],
 )
 def test_current_flagship_models(model):
     code = f"def classify(t):\n    return client.messages.create(model='{model}', max_tokens=5, messages=[])\n"
     assert rules(code) == ["CL004"]
 
 
-@pytest.mark.parametrize("model", ["claude-haiku-5.5", "gpt-6-luna", "o4-mini", "gpt-4o", "gemini-3-flash"])
+@pytest.mark.parametrize("model", ["claude-haiku-5.5", "gpt-6-luna", "o4-mini", "gpt-4o", "gemini-3-flash",
+                                   # pipecat's Fireworks default; a Bedrock image model
+                                   "accounts/fireworks/models/nemotron-3-ultra-nvfp4", "stability.stable-image-ultra"])
 def test_small_models_are_not_flagship(model):
     code = f"def classify(t):\n    return client.messages.create(model='{model}', max_tokens=5, messages=[])\n"
     assert rules(code) == []

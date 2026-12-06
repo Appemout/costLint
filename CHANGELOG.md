@@ -15,7 +15,9 @@ Found by using CostLint the way a developer would, on two apps it had never seen
   - A list of prompt lines is measured line by line instead of being reported at character 0.
   - A system message that is appended to the list or returned by a helper is no longer treated as the start of the prompt.
   - A prompt built once per conversation is no longer flagged: inside `if messages is None:` or `if not has_system:`, or built before the chat loop that uses it.
+- **CL001 guesses less.** A function defined outside the scanned file now counts as an LLM call by its name only when the name has a provider word (`gpt_call`, `ask_llm`, `call_openai`). Task words such as `classify`, `generate`, `prompt` or `chat` no longer count on their own: in blind reviews they named non-LLM functions more often than LLM ones. Functions defined in the scanned file still count when they call a model. A `while True` loop that sleeps on every pass (a scheduled job or monitor) is no longer reported; a retry loop that sleeps only after an error still is. On the test repos, CL001 went from 6 findings to 5: one false alarm (a blockchain monitor loop) is gone. CL001 stays *low* confidence until a blind round measures it again.
 - The pre-commit hook printed nothing when it passed, so medium-severity findings such as CL003 were never seen at commit time. It now always shows its findings (`verbose: true`).
+- **CL004** treated any model name containing `ultra` as a flagship, such as `nemotron-3-ultra` (a Fireworks model) and `stable-image-ultra` (a Bedrock image model). It now matches only Gemini Ultra names. A search of all 86 test repos found no real CL004 case, missed or flagged (see docs/REAL_WORLD_TESTING.md), so CL004 stays *unverified*.
 
 ## 0.4.0
 
