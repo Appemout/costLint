@@ -11,6 +11,7 @@ from datetime import datetime
 
 import streamlit as st
 
+from costlint.config import DEFAULT_OFF_RULES
 from costlint.scanner import scan_source, scan_path, unchecked_frameworks
 from costlint.patcher import generate_patch
 from costlint.models import Finding, PatchResult
@@ -117,6 +118,13 @@ def run_async_in_thread(coro):
         raise exception_container["error"]
     
     return result_container.get("result")
+
+
+def _rules_on(findings: list[Finding], include_experimental: bool) -> list[Finding]:
+    """Leave out experimental rules (CL001) unless the user turned them on."""
+    if include_experimental:
+        return findings
+    return [f for f in findings if f.rule_id not in DEFAULT_OFF_RULES]
 
 
 def format_severity_badge(severity: str) -> str:
@@ -300,6 +308,12 @@ def main():
                 help="Select lightweight model to conserve credits"
             )
         
+        include_cl001 = st.checkbox(
+            "🧪 Experimental: CL001 runaway loops",
+            value=False,
+            help="Off by default: in blind reviews most CL001 findings were false alarms",
+        )
+
         st.markdown("---")
         st.markdown(
             """
@@ -415,7 +429,7 @@ def main():
                         st.error(f"❌ Path not found: {target_path}")
                     else:
                         try:
-                            st.session_state.scan_results = scan_path(target_path)
+                            st.session_state.scan_results = _rules_on(scan_path(target_path), include_cl001)
                         except Exception as e:
                             st.session_state.scan_results = None
                             st.error(f"❌ Error scanning path: {e}")
@@ -433,7 +447,7 @@ def main():
             else:
                 with st.spinner("🔍 Scanning code for cost leaks..."):
                     # Scan
-                    enriched_findings = scan_source(code_input, file_path="<input>")
+                    enriched_findings = _rules_on(scan_source(code_input, file_path="<input>"), include_cl001)
 
                     # Store in session state for persistence
                     st.session_state.findings = enriched_findings

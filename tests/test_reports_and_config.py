@@ -280,7 +280,8 @@ def test_scan_output_has_facts_and_no_dollars(tmp_path, monkeypatch, capsys):
 
 def test_config_ignore_and_exclude_apply_to_cli(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
-    write_pyproject(tmp_path, 'exclude = ["generated"]\nignore = ["CL001"]')
+    # ignore wins over enable: an enabled rule can still be ignored.
+    write_pyproject(tmp_path, 'exclude = ["generated"]\nignore = ["CL001"]\nenable = ["CL001"]')
     (tmp_path / "generated").mkdir()
     (tmp_path / "generated" / "g.py").write_text(LEAKY)
     (tmp_path / "a.py").write_text(LEAKY)  # CL001 (ignored) + CL003
@@ -336,7 +337,7 @@ def test_scanned_file_count_matches_scanner(tmp_path):  # CLI-3
 def test_same_file_given_twice_is_scanned_once(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "a.py").write_text(LEAKY)
-    cli._handle_scan(scan_args(tmp_path, [tmp_path / "a.py", tmp_path]))
+    cli._handle_scan(scan_args(tmp_path, [tmp_path / "a.py", tmp_path], enable="CL001"))
     report = read_report(tmp_path)
     assert report["scanned_files"] == 1 and len(report["findings"]) == 2
 
