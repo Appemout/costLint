@@ -187,7 +187,8 @@ FLAGSHIP_MODEL_PATTERNS = [
         r"gpt-\d+(\.\d+)*-pro",                       # gpt-5-pro, gpt-5.5-pro
         r"gpt-4\.5",
         r"(?<![a-z0-9])o[13](?![a-z0-9])(?!-mini)",  # o1 / o3 / o1-preview, not o1-mini / gpt-4o
-        r"ultra",                                    # gemini-ultra
+        r"gemini[\w.-]*-ultra",                      # gemini-ultra, gemini-1.0-ultra; not nemotron-3-ultra
+                                                     # (Fireworks) or stable-image-ultra (Bedrock)
     )
 ]
 # Argument names that set an output limit, compared without "_" and case:

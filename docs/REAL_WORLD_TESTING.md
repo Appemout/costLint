@@ -2,6 +2,15 @@
 
 CostLint's rules are heuristics, so we measured them on real code rather than only on unit tests. This page records how, what we found, what we fixed, and the numbers, including the unflattering ones.
 
+## Unreleased: looking for real CL004 cases (2026-12-06)
+
+CL004 had never fired on real code, so we went looking for the code it is meant to catch instead of waiting for it.
+
+- **All 86 test repos** (the 74 earlier ones, the 10 LangChain apps below, ai-hedge-fund and AI_Tutor): a script listed every call in a function whose `model=` (or `model_name=`, `id=`, `model_id=`, `engine=`) is a flagship model written in the code. It found 1,150 such calls; all but 20 are in tests (pricing tables, mocks, fixtures). Of those 20, 5 are real LLM calls: two in the Anthropic cookbook's content-moderation pipeline (47 and 69 lines, with loops) and three in self-operating-computer's screen-reading agent (111 and 193 lines). None is a lightweight task. The other 15 are framework objects (STORM's `ClaudeModel`, Claude Agent SDK options, agno, pipecat) in long `main()`/agent functions, and executive-ai-assistant's `ChatOpenAI(model="o1")`, which rewrites a prompt from feedback, a reasoning task.
+- **56 files found by GitHub code search** for flagship model names next to lightweight function names: one call names a flagship model, and it isn't an LLM call. The rest are model catalogs, price lists and regexes.
+
+**What this means.** We found no case that CL004 misses, and no false alarm. Developers seem to put flagship models where heavy work happens, or choose the model in configuration that a single file doesn't show. CL004 stays *unverified*: it is correct on what we could find, but has no real-world finding to measure. One bug did show up: the `ultra` pattern matched `nemotron-3-ultra` (pipecat's Fireworks default) and `stable-image-ultra` (a Bedrock image model). It now matches only Gemini Ultra names. This search only sees models written in the code; models chosen in a config file or another module aren't covered.
+
 ## Unreleased: LangChain chat models (2026-12-06)
 
 **How the gap was found.** We used CostLint as a developer would on two apps it had never seen: an OpenAI tutoring app (one correct CL003 finding) and virattt/ai-hedge-fund, a LangChain app. The finance app got "No cost leaks detected!", yet its `max_tokens=4096` was passed only to `ChatAnthropic`: the OpenAI, DeepSeek, Gemini, xAI and Kimi models were uncapped. CostLint didn't know LangChain, which is how many applications call LLMs, and random-repo rounds hadn't shown this because most of those repos call the SDKs directly.
