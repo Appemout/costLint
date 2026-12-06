@@ -12,7 +12,7 @@ from .config import Config, ConfigError, load_config, parse_rule_list, scan_opti
 from .models import ScanReport
 from .patcher import generate_patch
 from .sarif import write_sarif
-from .scanner import iter_python_files, scan_source_counted, unchecked_frameworks
+from .scanner import iter_python_files, scan_file_source, unchecked_frameworks
 
 TABLE_WIDTH = 100
 CONFIDENCE_SHORT = {"high": "high", "medium": "med", "low": "low", "unverified": "unver"}
@@ -218,7 +218,7 @@ def _handle_scan(args) -> int:
         scan_root = Path.cwd()
 
     files, excluded = _collect_files(target_paths, config)
-    all_findings, ignored, frameworks = _scan_files(files, config)
+    all_findings, ignored, frameworks, skipped = _scan_files(files, config)
 
     # Baselines and SARIF use paths relative to the current directory (the repository
     # root in CI), whatever was passed on the command line.
@@ -272,6 +272,7 @@ def _handle_scan(args) -> int:
         ignored_findings=ignored,
         baseline_findings=in_baseline,
         unchecked_frameworks=frameworks,
+        skipped_files={_relative_to(path, scan_root.resolve()): why for path, why in skipped.items()},
         patches=patches,
     )
     if getattr(args, "sarif", None):
@@ -333,18 +334,24 @@ def _collect_files(target_paths: list[Path], config: Config) -> tuple[list[Path]
     return files, excluded
 
 
-def _scan_files(files: list[Path], config: Config) -> tuple[list, int, dict[str, int]]:
-    """Findings for the files, minus ignored rules; how many were ignored; and the
-    unchecked LLM frameworks the files import, with a file count for each."""
+def _scan_files(files: list[Path], config: Config) -> tuple[list, int, dict[str, int], dict[str, str]]:
+    """Findings for the files, minus ignored rules; how many were ignored; the unchecked
+    LLM frameworks the files import, with a file count for each; and the files that
+    couldn't be checked, with the reason."""
     findings, ignored = [], 0
     frameworks: dict[str, int] = {}
+    skipped: dict[str, str] = {}
     options = scan_options(config)
     for path in files:
         try:
             source = path.read_text(encoding="utf-8-sig", errors="replace")
-        except OSError:
-            continue  # unreadable file; keep scanning the rest
-        kept, silenced = scan_source_counted(source, str(path), options)
+        except OSError as e:
+            skipped[str(path)] = f"can't be read ({e.strerror or type(e).__name__})"
+            continue  # keep scanning the rest
+        result = scan_file_source(source, str(path), options)
+        kept, silenced = result.findings, result.ignored
+        if result.skipped:
+            skipped[str(path)] = result.skipped
         ignored += silenced
         for name in unchecked_frameworks(source):
             frameworks[name] = frameworks.get(name, 0) + 1
@@ -353,7 +360,20 @@ def _scan_files(files: list[Path], config: Config) -> tuple[list, int, dict[str,
                 ignored += 1
             else:
                 findings.append(finding)
-    return findings, ignored, dict(sorted(frameworks.items()))
+    return findings, ignored, dict(sorted(frameworks.items())), skipped
+
+
+def skipped_note(skipped: dict[str, str]) -> str:
+    """One sentence saying how many files weren't checked, or ""."""
+    if not skipped:
+        return ""
+    count = len(skipped)
+    note = (f"Not checked: {count} file{'s' if count != 1 else ''} couldn't be parsed or read, "
+            f"so this result doesn't cover {'it' if count == 1 else 'them'}.")
+    if any(why.startswith("syntax error") for why in skipped.values()):
+        note += (f" If a file is valid Python for your project, run CostLint with your project's "
+                 f"Python version (this is {sys.version_info.major}.{sys.version_info.minor}).")
+    return note
 
 
 def unchecked_note(frameworks: dict[str, int]) -> str:
@@ -409,6 +429,8 @@ def _print_summary_table(report: ScanReport, excluded: int = 0):
     print(f"Scanned Files: {report.scanned_files}")
     if excluded:
         print(f"Excluded by settings: {excluded} file(s)")
+    if report.skipped_files:
+        print(f"Not checked (couldn't parse or read): {len(report.skipped_files)} file(s)")
     print(f"Findings: {len(report.findings)}")
     if report.ignored_findings:
         print(f"Ignored: {report.ignored_findings} (costlint: ignore comments or the ignore setting)")
@@ -418,13 +440,15 @@ def _print_summary_table(report: ScanReport, excluded: int = 0):
 
     note = unchecked_note(report.unchecked_frameworks)
     if not report.findings:
-        if note:
+        if note or report.skipped_files:
             print("No cost leaks detected in the LLM calls CostLint checks.")
-            print()
-            print(note)
+            if note:
+                print()
+                print(note)
         else:
             print("No cost leaks detected!")
         print()
+        _print_skipped(report.skipped_files)
         return
 
     file_width = min(max(max(len(f.file_path) for f in report.findings), 15), 40)
@@ -457,8 +481,21 @@ def _print_summary_table(report: ScanReport, excluded: int = 0):
     if note:
         print(note)
         print()
+    _print_skipped(report.skipped_files)
     print("Silence a false alarm with `# costlint: ignore[RULE]` on the reported line.")
     print("=" * TABLE_WIDTH)
+
+
+def _print_skipped(skipped: dict[str, str], limit: int = 20) -> None:
+    """List the files that weren't checked, with the reason."""
+    if not skipped:
+        return
+    print(skipped_note(skipped))
+    for path, why in list(skipped.items())[:limit]:
+        print(f"  {path}: {why}")
+    if len(skipped) > limit:
+        print(f"  ... and {len(skipped) - limit} more (all are listed in report.json with --out)")
+    print()
 
 
 def _write_report_files(report: ScanReport, out_dir: Path, target_paths: list | None = None):
@@ -487,15 +524,30 @@ def _md_inline(text: str) -> str:
     return str(text).replace("`", "'").replace("\r", " ").replace("\n", " ")
 
 
+def _skipped_markdown(skipped: dict[str, str], limit: int = 20) -> str:
+    """The PR comment's note on files that weren't checked, or ""."""
+    if not skipped:
+        return ""
+    text = f"\n> {skipped_note(skipped)}\n"
+    for path, why in list(skipped.items())[:limit]:
+        text += f"> - `{_md_inline(path)}`: {_md_inline(why)}\n"
+    if len(skipped) > limit:
+        text += f"> - ... and {len(skipped) - limit} more\n"
+    return text
+
+
 def _generate_pr_comment(report: ScanReport) -> str:
     """Generate a GitHub PR comment in markdown."""
     comment = "## CostLint Analysis Results\n\n"
 
     note = unchecked_note(report.unchecked_frameworks)
+    skipped = _skipped_markdown(report.skipped_files)
     if not report.findings:
-        if note:
+        if note or skipped:
             comment += f"✓ No cost leaks detected in the LLM calls CostLint checks ({report.scanned_files} scanned file(s)).\n"
-            comment += f"\n> {note}\n"
+            if note:
+                comment += f"\n> {note}\n"
+            comment += skipped
         else:
             comment += f"✓ No cost leaks detected in {report.scanned_files} scanned file(s).\n"
         if report.baseline_findings:
@@ -528,6 +580,7 @@ def _generate_pr_comment(report: ScanReport) -> str:
 
     if note:
         comment += f"\n> {note}\n"
+    comment += skipped
 
     comment += (
         "\n<sub>CostLint reports what it finds in the code; it doesn't estimate dollar amounts. "

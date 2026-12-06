@@ -5,6 +5,7 @@
 **Fixed** (from blind round 8, 18 new repos: 28 findings, 22 correct (79%) before these fixes; see docs/REAL_WORLD_TESTING.md)
 - **CL003** no longer flags LiteLLM calls to self-hosted runtimes: models starting with `ollama/`, `ollama_chat/`, `hosted_vllm/`, `vllm/`, `lm_studio/` or `llamafile/`, and `huggingface/` models sent to your own `api_base`. They have no per-token bill.
 - **CL001** counts `self.session.prompt()` (prompt_toolkit's `PromptSession`) as waiting for the user, and no longer flags a loop inside `try: ... except StopIteration:`, which reads a stream to its end.
+- **Files CostLint can't parse or read are reported.** Before, a file with a syntax error (for example newer syntax than the Python running CostLint), NUL bytes or a read error was skipped without a word, and a scan could say "No cost leaks detected!" without checking it. The terminal, the PR comment and `report.json` (`skipped_files`) now list such files with the reason. In the 104 test repos, 13 of about 42,500 files were affected (mostly code templates with `{{placeholders}}`).
 
 ## 0.5.0
 
