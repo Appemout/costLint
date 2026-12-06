@@ -2,6 +2,18 @@
 
 CostLint's rules are heuristics, so we measured them on real code rather than only on unit tests. This page records how, what we found, what we fixed, and the numbers, including the unflattering ones.
 
+## Where each rule stands (2026-12-06)
+
+| Rule | Confidence | Latest measurement | Default |
+|---|---|---|---|
+| CL003 missing output limit | high | 88% (22 of 25), blind round 8; 91 to 95% in rounds 5 and 6 | on |
+| CL002 prompt cache | medium | 53% real cost problems (8 of 15), targeted GitHub search | on |
+| CL005 browser MCP | medium | 83% real configurations (25 of 30), targeted GitHub search | on |
+| CL004 flagship model | unverified | one real-world finding so far | on |
+| CL001 runaway loop | low | 0 of 13 correct, blind rounds 4 to 8 | **off** (turn on with `enable`) |
+
+Most numbers were judged by Claude, not by independent reviewers; rounds 5 and 6 were also labeled by GPT (Cohen's kappa 0.84). The sections below give each measurement, newest first.
+
 ## 0.5.0: blind round 8 (2026-12-06)
 
 The released 0.5.0 (installed from PyPI) scanned 18 repos it had never seen: AI-Scientist, OpenManus, LightRAG, screenshot-to-code, gptme, AIOS, MindSearch, owl, suna, AGiXT, opengpts, graphiti, Upsonic, Langchain-Chatchat, openai/evals, magentic-ui, AI-Researcher and RD-Agent (about 6,000 Python files). We read the code around every finding. The judge was Claude, not an independent reviewer.
