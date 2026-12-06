@@ -9,6 +9,7 @@ import threading
 import tokenize
 import warnings
 from collections.abc import Iterator
+from datetime import datetime as _datetime
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -165,10 +166,15 @@ def unchecked_frameworks(source_code: str) -> set[str]:
 
 # A name is dynamic if its tokens contain every token of one of these hints.
 DYNAMIC_NAME_HINTS = [
-    {"timestamp"}, {"now"}, {"uuid"},  # not "today": a date changes once a day, not per request
+    # Not "today" or "current date": a date changes once a day, not per request.
+    {"timestamp"}, {"now"}, {"uuid"},
     {"user", "id"}, {"session", "id"}, {"request", "id"}, {"trace", "id"},
-    {"conversation", "id"}, {"thread", "id"}, {"current", "time"}, {"current", "date"},
+    {"conversation", "id"}, {"thread", "id"}, {"current", "time"},
 ]
+# strftime() fields that show the time of day.
+_TIME_OF_DAY_FIELDS = re.compile(r"%-?[HIMSfXcTprsRk]")
+# Used to measure how long a strftime() result is: a long month and weekday name.
+_SAMPLE_DATE = _datetime(2026, 9, 30, 12, 0, 0)
 DYNAMIC_CALL_TOKENS = {
     "now", "utcnow", "time", "uuid", "random", "randint", "choice", "urandom",
     "token", "perf", "monotonic",
@@ -586,6 +592,44 @@ def scan_path(target_path: str, options: ScanOptions | None = None) -> list[Find
     return findings
 
 
+def _is_absence_check(test: ast.expr) -> bool:
+    """`x is None`, `not x`, `not any(...)`: true only until something is set up."""
+    for n in ast.walk(test):
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.Not):
+            return True
+        if (isinstance(n, ast.Compare) and any(isinstance(op, ast.Is) for op in n.ops)
+                and any(isinstance(c, ast.Constant) and c.value is None for c in n.comparators)):
+            return True
+    return False
+
+
+def _built_once_nodes(tree: ast.Module) -> set[int]:
+    """Ids of nodes that build a prompt once per conversation rather than on every call:
+    - inside `if messages is None:` / `if not has_system:` (set up only when missing);
+    - a statement assigning a name that a later loop in the same function uses
+      (`system_prompt = f"..."; while True: ... ask(system_prompt, ...)`)."""
+    found: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If) and _is_absence_check(node.test):
+            for stmt in node.body:
+                found.update(id(n) for n in ast.walk(stmt))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            body = node.body
+            for i, stmt in enumerate(body):
+                if not (isinstance(stmt, (ast.Assign, ast.AnnAssign))):
+                    continue
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                names = {t.id for t in targets if isinstance(t, ast.Name)}
+                for later in body[i + 1:]:
+                    if isinstance(later, (ast.For, ast.AsyncFor, ast.While)) and any(
+                        isinstance(n, ast.Name) and n.id in names and isinstance(n.ctx, ast.Load)
+                        for n in ast.walk(later)
+                    ):
+                        found.update(id(n) for n in ast.walk(stmt))
+                        break
+    return found
+
+
 class _CostLeakScanner(ast.NodeVisitor):
     """AST visitor implementing the 5 cost leak detection rules."""
 
@@ -601,6 +645,24 @@ class _CostLeakScanner(ast.NodeVisitor):
         self._cl005_reported = False
         # String constants assigned in the function being visited (model = "gpt-5.5").
         self._local_strings: dict[str, str] = {}
+        self._local_exprs: dict[str, ast.expr] = {}  # name -> value, for names assigned once
+        self._resolving: set[str] = set()
+        # Message dicts that visibly don't start the prompt: appended to a list, inserted at a
+        # later index, a later element of a list literal, or returned by a helper to be placed
+        # by its caller.
+        self._built_once = _built_once_nodes(tree)
+        self._late_messages: set[int] = set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.List):
+                self._late_messages.update(id(e) for e in n.elts[1:] if isinstance(e, ast.Dict))
+            elif isinstance(n, ast.Return) and isinstance(n.value, ast.Dict):
+                self._late_messages.add(id(n.value))
+            elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.args:
+                if n.func.attr == "append" and isinstance(n.args[0], ast.Dict):
+                    self._late_messages.add(id(n.args[0]))
+                elif (n.func.attr == "insert" and len(n.args) == 2 and isinstance(n.args[1], ast.Dict)
+                      and not (isinstance(n.args[0], ast.Constant) and n.args[0].value == 0)):
+                    self._late_messages.add(id(n.args[1]))
 
         # Module-level string constants, used to resolve model names and prompt lengths.
         self.variable_values: dict[str, str] = {}
@@ -733,9 +795,17 @@ class _CostLeakScanner(ast.NodeVisitor):
             if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)
             for target in n.targets if isinstance(target, ast.Name)
         }
+        old_exprs = self._local_exprs
+        assigned: dict[str, list[ast.expr]] = {}
+        for n in _walk_shallow(node):
+            if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+                assigned.setdefault(n.targets[0].id, []).append(n.value)
+        # Only names assigned once: a reassigned name could hold either value.
+        self._local_exprs = {name: values[0] for name, values in assigned.items() if len(values) == 1}
         self._check_flagship_model_in_function(node)
         self.generic_visit(node)
         self.current_function, self._local_strings = old_func, old_strings
+        self._local_exprs = old_exprs
 
     def _model_fact(self, node: ast.Call) -> str:
         """The model a call uses, as far as this file shows it."""
@@ -896,7 +966,9 @@ class _CostLeakScanner(ast.NodeVisitor):
         }
         role = entries.get("role")
         content = entries.get("content")
-        if isinstance(role, ast.Constant) and role.value in ("system", "developer") and content is not None:
+        # A system message appended later or returned by a helper may come after the cached part.
+        if (isinstance(role, ast.Constant) and role.value in ("system", "developer") and content is not None
+                and id(node) not in self._late_messages):
             self._check_prompt_prefix(
                 content, node,
                 f"System message has dynamic content in its first {PREFIX_WINDOW} characters, "
@@ -1184,6 +1256,8 @@ class _CostLeakScanner(ast.NodeVisitor):
             # Module/class-level code runs once at import, so even datetime.now() or uuid4()
             # there gives every request the same prompt; only per-call construction breaks caching.
             return
+        if id(node) in self._built_once:
+            return  # built once per conversation, then reused: the time in it doesn't change
         found = self._dynamic_offset(value)
         if found is not None and found[0] < PREFIX_WINDOW:
             offset, dynamic = found
@@ -1206,58 +1280,86 @@ class _CostLeakScanner(ast.NodeVisitor):
 
     def _dynamic_offset(self, node: ast.expr) -> tuple[int, ast.expr] | None:
         """(character offset, expression) of the first dynamic content in a string
-        expression, or None."""
+        expression, or None. None also when the text before it isn't visible in this file
+        (a template or prompt from elsewhere): its position can't be known, so no claim is made."""
         if isinstance(node, ast.Constant):
             return None
         if isinstance(node, ast.JoinedStr):
-            offset = 0
-            for part in node.values:
-                if isinstance(part, ast.Constant):
-                    offset += len(str(part.value))
-                elif isinstance(part, ast.FormattedValue):
-                    if self._is_dynamic_expr(part.value):
-                        return offset, part.value
-                    offset += self._static_len(part.value)
-            return None
+            return self._parts_offset(node.values, 0)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             left = self._dynamic_offset(node.left)
             if left is not None:
                 return left
             right = self._dynamic_offset(node.right)
-            return None if right is None else (self._static_len(node.left) + right[0], right[1])
+            left_len = self._known_len(node.left)
+            return None if right is None or left_len is None else (left_len + right[0], right[1])
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
             if not self._is_dynamic_expr(node.right):
                 return None
+            text = self._visible_text(node.left)
+            if text is None:
+                return None
             parts = node.right.elts if isinstance(node.right, ast.Tuple) else [node.right]
-            return self._placeholder_offset(node.left, "%"), self._first_dynamic(parts) or node.right
+            return max(text.find("%"), 0), self._first_dynamic(parts) or node.right
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return self._parts_offset(node.elts, 1)  # lines of a prompt, joined later
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             if node.func.attr == "format":
-                args = [*node.args, *(k.value for k in node.keywords)]
-                dynamic = self._first_dynamic(args)
-                if dynamic is None:
-                    return None
-                return self._format_dynamic_offset(node, dynamic)
+                return self._format_dynamic_offset(node)
             if node.func.attr == "join":
-                dynamic = self._first_dynamic(node.args)
-                return None if dynamic is None else (0, dynamic)
-        if isinstance(node, ast.Call) and _full_name(node.func).rsplit(".", 1)[-1][:1].isupper():
-            return None  # SystemPromptPart(text, timestamp=...): an object, not a prompt string
+                sep = self._visible_text(node.func.value)
+                if sep is not None and len(node.args) == 1 and isinstance(node.args[0], (ast.List, ast.Tuple)):
+                    return self._parts_offset(node.args[0].elts, len(sep))
+                return None
+        if isinstance(node, ast.Name):
+            # A prompt held in a variable is checked where that variable is built.
+            return (0, node) if self._name_is_dynamic(node.id) else None
+        if isinstance(node, ast.Call):
+            if _full_name(node.func).rsplit(".", 1)[-1][:1].isupper():
+                return None  # SystemPromptPart(text, timestamp=...): an object, not a prompt string
+            if not self._call_itself_dynamic(node):
+                return None  # build_prompt(now): the call's result, not visibly starting with `now`
         return (0, node) if self._is_dynamic_expr(node) else None
 
-    def _format_dynamic_offset(self, node: ast.Call, fallback: ast.expr) -> tuple[int, ast.expr] | None:
-        """Offset and argument of the first str.format() field that receives a dynamic argument."""
-        template = node.func.value
-        if not (isinstance(template, ast.Constant) and isinstance(template.value, str)) \
-                or any(k.arg is None for k in node.keywords):
-            return self._placeholder_offset(template, "{"), fallback
+    def _parts_offset(self, parts: list[ast.expr], separator: int) -> tuple[int, ast.expr] | None:
+        """First dynamic part of a sequence of string pieces, or None when a piece before it
+        has a length this file doesn't show."""
+        offset: int | None = 0
+        for i, part in enumerate(parts):
+            if offset is not None and i and separator:
+                offset += separator
+            if isinstance(part, ast.FormattedValue):
+                if self._formatted_is_dynamic(part):
+                    return None if offset is None else (offset, part.value)
+                length = self._known_len(part.value)
+            elif isinstance(part, ast.Constant):
+                length = len(str(part.value))
+            else:
+                found = self._dynamic_offset(part)
+                if found is not None:
+                    return None if offset is None else (offset + found[0], found[1])
+                length = self._known_len(part)
+            offset = None if offset is None or length is None else offset + length
+        return None
+
+    def _format_dynamic_offset(self, node: ast.Call) -> tuple[int, ast.expr] | None:
+        """Offset and argument of the first str.format() field that receives a dynamic argument.
+        The template must be visible: a literal or a string constant defined in this file."""
+        args = [*node.args, *(k.value for k in node.keywords)]
+        if self._first_dynamic(args) is None:
+            return None
+        text = self._visible_text(node.func.value)
+        if text is None or any(k.arg is None for k in node.keywords):
+            return None
         try:
-            parsed = list(string.Formatter().parse(template.value))
+            parsed = list(string.Formatter().parse(text))
         except ValueError:
-            return self._placeholder_offset(template, "{"), fallback
+            return None
         keywords = {k.arg: k.value for k in node.keywords}
-        offset, auto = 0, 0
+        offset: int | None = 0
+        auto = 0
         for literal, field, _, _ in parsed:
-            offset += len(literal)
+            offset = None if offset is None else offset + len(literal)
             if field is None:
                 continue
             name = re.split(r"[.\[]", field, maxsplit=1)[0]
@@ -1269,15 +1371,80 @@ class _CostLeakScanner(ast.NodeVisitor):
             else:
                 arg = keywords.get(name)
             if arg is not None and self._is_dynamic_expr(arg):
-                return offset, arg
-            offset += self._static_len(arg) if arg is not None else 0
+                return None if offset is None else (offset, arg)
+            length = self._known_len(arg) if arg is not None else None
+            offset = None if offset is None or length is None else offset + length
         return None
 
-    @staticmethod
-    def _placeholder_offset(template: ast.expr, marker: str) -> int:
-        if isinstance(template, ast.Constant) and isinstance(template.value, str):
-            return max(template.value.find(marker), 0)
-        return 0
+    def _visible_text(self, node: ast.expr) -> str | None:
+        """The text of a string literal or of a string constant assigned in this file."""
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.Name):
+            if node.id in self._local_strings:
+                return self._local_strings[node.id]
+            return self.variable_values.get(node.id)
+        return None
+
+    def _known_len(self, node: ast.expr) -> int | None:
+        """Length of a string expression when this file shows all of it, else None."""
+        if isinstance(node, ast.Constant):
+            return len(str(node.value))
+        if isinstance(node, ast.Name):
+            text = self._visible_text(node)
+            if text is not None:
+                return len(text)
+            value = self._local_exprs.get(node.id)
+            if value is None or node.id in self._resolving:
+                return None
+            self._resolving.add(node.id)
+            try:
+                return self._known_len(value)  # current_date = now.strftime("%Y-%m-%d")
+            finally:
+                self._resolving.discard(node.id)
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "strftime"
+                and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
+            # A formatted date has about the same length every day; measure it on a sample date.
+            try:
+                return len(_SAMPLE_DATE.strftime(node.args[0].value))
+            except ValueError:
+                return None
+        if isinstance(node, ast.JoinedStr):
+            total = 0
+            for part in node.values:
+                length = len(str(part.value)) if isinstance(part, ast.Constant) else (
+                    self._known_len(part.value) if isinstance(part, ast.FormattedValue) else None)
+                if length is None:
+                    return None
+                total += length
+            return total
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left, right = self._known_len(node.left), self._known_len(node.right)
+            return None if left is None or right is None else left + right
+        return None
+
+    def _call_itself_dynamic(self, node: ast.Call) -> bool:
+        """now(), uuid4(), datetime.now().isoformat(): the call's own value changes. Unlike
+        build_prompt(now), which only receives a changing argument."""
+        if self._is_date_granularity(node):
+            return False
+        if _full_name(node.func) in ("datetime.today", "datetime.datetime.today"):
+            return True
+        if _full_name(node.func) in ("str", "repr") and len(node.args) == 1:
+            return self._is_dynamic_expr(node.args[0])  # str(uuid4())
+        func_name = node.func.attr if isinstance(node.func, ast.Attribute) else _full_name(node.func)
+        if _tokens(func_name) & DYNAMIC_CALL_TOKENS:
+            return True
+        return isinstance(node.func, ast.Attribute) and self._is_dynamic_expr(node.func.value)
+
+    def _formatted_is_dynamic(self, part: ast.FormattedValue) -> bool:
+        """f"{now:%Y-%m-%d}" shows only the date, so it changes once a day."""
+        spec = part.format_spec
+        if isinstance(spec, ast.JoinedStr) and all(isinstance(p, ast.Constant) for p in spec.values):
+            text = "".join(str(p.value) for p in spec.values)
+            if "%" in text and not _TIME_OF_DAY_FIELDS.search(text):
+                return False
+        return self._is_dynamic_expr(part.value)
 
     def _static_len(self, node: ast.expr) -> int:
         """Length of a static string expression when known (unknown counts as 0)."""
@@ -1313,7 +1480,18 @@ class _CostLeakScanner(ast.NodeVisitor):
         if isinstance(node.func, ast.Attribute) and node.func.attr == "strftime" and node.args:
             fmt = node.args[0]
             if isinstance(fmt, ast.Constant) and isinstance(fmt.value, str):
-                return not re.search(r"%-?[HIMSfXcTprsRk]", fmt.value)
+                return not _TIME_OF_DAY_FIELDS.search(fmt.value)
+        return False
+
+    def _is_day_value(self, node: ast.expr) -> bool:
+        """A date, not a time: date.today(), now.strftime("%Y-%m-%d"), now.year, f"{now:%Y-%m-%d}"."""
+        if isinstance(node, ast.Call):
+            return self._is_date_granularity(node)
+        if isinstance(node, ast.Attribute):
+            return node.attr in ("year", "month", "day")
+        if isinstance(node, ast.JoinedStr):
+            formatted = [p for p in node.values if isinstance(p, ast.FormattedValue)]
+            return bool(formatted) and not any(self._formatted_is_dynamic(p) for p in formatted)
         return False
 
     def _is_dynamic_expr(self, node: ast.AST | None) -> bool:
@@ -1321,10 +1499,25 @@ class _CostLeakScanner(ast.NodeVisitor):
         if node is None or isinstance(node, ast.Constant):
             return False
         if isinstance(node, ast.Name):
+            value = self._local_exprs.get(node.id)
+            if value is not None and node.id not in self._resolving:
+                self._resolving.add(node.id)
+                try:
+                    if self._is_day_value(value):
+                        return False  # current_time = now.strftime("%Y-%m-%d"): a date
+                    # results = run(output_dir=stamp): the result of a call that was given a
+                    # changing value doesn't itself change; only now(), uuid4(), ... do.
+                    passes_through = isinstance(value, ast.Call) and not self._call_itself_dynamic(value)
+                    if not passes_through and self._is_dynamic_expr(value):
+                        return True
+                finally:
+                    self._resolving.discard(node.id)
             return self._name_is_dynamic(node.id)
         if isinstance(node, ast.Attribute):
             if _base_name(node).isupper():
                 return False  # CONFIG.value
+            if node.attr in ("year", "month", "day"):
+                return False  # now.year: changes once a day at most
             return self._name_is_dynamic(node.attr) or self._is_dynamic_expr(node.value)
         if isinstance(node, ast.Call):
             if self._is_date_granularity(node):
@@ -1343,9 +1536,9 @@ class _CostLeakScanner(ast.NodeVisitor):
                 return True
             return self._is_dynamic_expr(node.value)
         if isinstance(node, ast.JoinedStr):
-            return any(self._is_dynamic_expr(p.value) for p in node.values if isinstance(p, ast.FormattedValue))
+            return any(self._formatted_is_dynamic(p) for p in node.values if isinstance(p, ast.FormattedValue))
         if isinstance(node, ast.FormattedValue):
-            return self._is_dynamic_expr(node.value)
+            return self._formatted_is_dynamic(node)
         if isinstance(node, ast.BinOp):
             return self._is_dynamic_expr(node.left) or self._is_dynamic_expr(node.right)
         if isinstance(node, (ast.List, ast.Tuple, ast.Set)):

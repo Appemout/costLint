@@ -65,8 +65,8 @@ def test_cl002_facts_show_the_changing_value_and_position():
     "expr, changing",
     [
         ('"Now: %s" % datetime.now()', "datetime.now()"),
-        ('"At {} for {}".format(name, uuid.uuid4())', "uuid.uuid4()"),
-        ('", ".join([str(uuid.uuid4())])', "[str(uuid.uuid4())]"),
+        ('"At {} for {}".format("Acme", uuid.uuid4())', "uuid.uuid4()"),
+        ('", ".join([str(uuid.uuid4())])', "str(uuid.uuid4())"),
     ],
 )
 def test_cl002_changing_value_for_other_string_builders(expr, changing):
