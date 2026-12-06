@@ -21,6 +21,42 @@ CL005 had 5 findings in the 86 test repos. We searched GitHub for the browser MC
 
 **No regression:** the 5 CL005 findings in the 86 test repos are unchanged.
 
+## Unreleased: CL002 on 761 GitHub files (2026-12-06)
+
+CL002 had only 2 findings in the 86 test repos, too few to measure. So we searched GitHub for code that puts the time, a date or an ID in a system prompt (8 queries, 761 Python files downloaded) and judged every CL002 finding by reading the code around it. As before, the judge was Claude, not an independent reviewer.
+
+| | Before the fix | After |
+|---|---:|---:|
+| Findings | 45 | 15 |
+| Real cost problem: the prompt is rebuilt per message with a time (or user ID) near its start, so what follows can't be cached | 12 | 8 |
+| Correct, but no real cost: a single short call under the provider's cache minimum (about 1,024 tokens), or an Anthropic call without `cache_control`, which isn't cached anyway | 4 | 4 |
+| Can't be verified: the template is in another module, so the position was a guess | 7 | 0 |
+| False alarm | 22 | 3 |
+| **Precision (real problems / findings)** | **27%** | **53%** |
+
+**The 22 false alarms, by cause:**
+- a date treated as changing per request (10);
+- a time far into the prompt reported as "character 0" (4: three in a list of prompt lines, one in a system message returned by a helper);
+- a prompt built once per conversation and reused (7);
+- a random prompt template chosen on purpose (1, Agentopia).
+
+The first two causes are fixed, and 5 of the 7 built-once cases, each with a regression test (tests/test_cl002_positions.py). The 3 that remain: Agentopia, and two prompts that look per-call but whose caller reuses them (calbot, flowlens).
+
+**What the fix costs.** 4 real problems are no longer reported, because the text before the time isn't visible in the file: a persona prompt or `base_system_prompt` followed by the time and then the chat history, and a time message appended before the history. CL002 now only states a position it can see. The 7 unverifiable findings are no longer reported for the same reason.
+
+**No regression:** the 86 test repos were rescanned. The CL002 findings are the same 2 as before. One new false alarm appeared during development (a variable holding the result of a call that was *given* a timestamp, in adk-python), and was fixed before this release.
+
+CL002 stays *medium* confidence: 53% is not good enough for *high*, and 15 findings is a small sample.
+
+## Unreleased: looking for real CL004 cases (2026-12-06)
+
+CL004 had never fired on real code, so we went looking for the code it is meant to catch instead of waiting for it.
+
+- **All 86 test repos** (the 74 earlier ones, the 10 LangChain apps below, ai-hedge-fund and AI_Tutor): a script listed every call in a function whose `model=` (or `model_name=`, `id=`, `model_id=`, `engine=`) is a flagship model written in the code. It found 1,150 such calls; all but 20 are in tests (pricing tables, mocks, fixtures). Of those 20, 5 are real LLM calls: two in the Anthropic cookbook's content-moderation pipeline (47 and 69 lines, with loops) and three in self-operating-computer's screen-reading agent (111 and 193 lines). None is a lightweight task. The other 15 are framework objects (STORM's `ClaudeModel`, Claude Agent SDK options, agno, pipecat) in long `main()`/agent functions, and executive-ai-assistant's `ChatOpenAI(model="o1")`, which rewrites a prompt from feedback, a reasoning task.
+- **56 files found by GitHub code search** for flagship model names next to lightweight function names: one call names a flagship model, and it isn't an LLM call. The rest are model catalogs, price lists and regexes.
+
+**What this means.** We found no case that CL004 misses, and no false alarm. Developers seem to put flagship models where heavy work happens, or choose the model in configuration that a single file doesn't show. CL004 stays *unverified*: it is correct on what we could find, but has no real-world finding to measure. One bug did show up: the `ultra` pattern matched `nemotron-3-ultra` (pipecat's Fireworks default) and `stable-image-ultra` (a Bedrock image model). It now matches only Gemini Ultra names. This search only sees models written in the code; models chosen in a config file or another module aren't covered.
+
 ## Unreleased: LangChain chat models (2026-12-06)
 
 **How the gap was found.** We used CostLint as a developer would on two apps it had never seen: an OpenAI tutoring app (one correct CL003 finding) and virattt/ai-hedge-fund, a LangChain app. The finance app got "No cost leaks detected!", yet its `max_tokens=4096` was passed only to `ChatAnthropic`: the OpenAI, DeepSeek, Gemini, xAI and Kimi models were uncapped. CostLint didn't know LangChain, which is how many applications call LLMs, and random-repo rounds hadn't shown this because most of those repos call the SDKs directly.
