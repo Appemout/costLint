@@ -41,8 +41,9 @@ RULES = {
     ),
     "CL005": (
         "Stateful Browser MCP Server",
-        "A browser-automation MCP server is configured. Browser tools send large page snapshots to "
-        "the model; if pages are only read, a plain HTTP fetch uses far fewer tokens.",
+        "A browser-automation MCP server is configured. Browser MCP servers such as Playwright MCP "
+        "include a page snapshot in their responses by default; if pages are only read, a plain "
+        "HTTP fetch returns the page text without a browser.",
     ),
 }
 LEVELS = {"high": "error", "medium": "warning", "low": "note"}

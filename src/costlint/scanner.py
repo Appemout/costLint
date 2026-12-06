@@ -871,6 +871,7 @@ class _CostLeakScanner(ast.NodeVisitor):
         # LangChain chat model classes imported in this file: local name -> class name, and
         # module aliases (`import langchain_openai as lo` -> lo.ChatOpenAI(...)).
         self.langchain_names: dict[str, str] = {}
+        self.langchain_subclasses: set[str] = set()
         self.langchain_modules: set[str] = set()
         for n in ast.walk(tree):
             if isinstance(n, ast.ImportFrom) and (n.module or "").startswith("langchain"):
@@ -888,7 +889,8 @@ class _CostLeakScanner(ast.NodeVisitor):
                 for base in n.bases:
                     parent = self._langchain_base(base)
                     if parent and parent != LANGCHAIN_INIT_CHAT_MODEL:
-                        self.langchain_names.setdefault(n.name, parent)
+                        if self.langchain_names.setdefault(n.name, parent) == parent:
+                            self.langchain_subclasses.add(n.name)
         # An output limit attached after construction: llm.bind(max_tokens=...) or
         # llm.invoke(..., max_tokens=...). Rare, but then the model isn't uncapped.
         self.langchain_limit_elsewhere = bool(self.langchain_names or self.langchain_modules) and any(
@@ -962,7 +964,7 @@ class _CostLeakScanner(ast.NodeVisitor):
     def _model_fact(self, node: ast.Call) -> str:
         """The model a call uses, as far as this file shows it."""
         for keyword in node.keywords:
-            if keyword.arg not in ("model", "model_name"):
+            if keyword.arg not in ("model", "model_name", "model_id"):
                 continue
             value = keyword.value
             if isinstance(value, ast.Constant) and isinstance(value.value, str):
@@ -1013,14 +1015,17 @@ class _CostLeakScanner(ast.NodeVisitor):
         else:
             chat_model = self._uncapped_langchain_model(node)
             if chat_model:
+                called = _full_name(node.func).rsplit(".", 1)[-1] or chat_model
+                label = (f"{called} (a subclass of {chat_model})" if called in self.langchain_subclasses
+                         else chat_model)
                 self._add(
                     "CL003", "Missing Output Token Limit", "medium", node,
                     explanation=(
-                        f"LangChain chat model {chat_model} is created without an output limit, so every "
+                        f"LangChain chat model {label} is created without an output limit, so every "
                         "reply it generates (invoke, stream, chains, agents) is as long as the model decides."
                     ),
                     fix=(
-                        f"Pass an output limit when creating it: `{chat_model}(..., "
+                        f"Pass an output limit when creating it: `{called}(..., "
                         + ("max_output_tokens" if chat_model in LANGCHAIN_GOOGLE_CHAT_MODELS else "max_tokens")
                         + "=...)`."
                     ),
@@ -1150,9 +1155,10 @@ class _CostLeakScanner(ast.NodeVisitor):
                 "CL005", "Stateful Browser MCP Server", "low", node,
                 facts={"Server": value},
                 explanation=(
-                    f"Browser-automation MCP server '{value}' is configured. Browser MCP tools send "
-                    "large page snapshots on every step; if the agent only reads pages, a plain "
-                    "HTTP fetch tool uses far fewer tokens."
+                    f"Browser-automation MCP server '{value}' is configured. Browser MCP servers "
+                    "such as Playwright MCP include a page snapshot in their responses by default, "
+                    "billed as input tokens at each step; if the agent only reads pages, a plain "
+                    "HTTP fetch returns the page text without a browser."
                 ),
                 fix="If pages are only read (no clicks/forms/JS), use an HTTP fetch tool (httpx/urllib) instead.",
             )
