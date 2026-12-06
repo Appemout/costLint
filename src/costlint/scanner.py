@@ -216,6 +216,27 @@ OUTPUT_LIMIT_ARG_MARKERS = (
 #               (0.5.0: CL002 53% real problems on 15 findings, CL005 83% on 30)
 #   low         under half correct in recent blind rounds: shown, but doesn't block by default
 #   unverified  too few real-world findings to measure (CL004: one so far)
+# What fixing a finding gains. Stated without amounts, which depend on how often the code
+# runs and what you pay, neither of which is in the code (docs/COST_MODEL.md).
+RULE_BENEFIT = {
+    "CL001": "A turn limit caps how many paid LLM calls one run can make, so a stuck loop stops "
+             "instead of billing until someone notices.",
+    "CL002": "A fixed prompt start can be served from the provider's prompt cache, where repeated "
+             "input tokens are billed at a discounted rate and can be processed faster. This applies only "
+             "when the fixed part is longer than the provider's minimum for caching (a few hundred "
+             "to a few thousand tokens, depending on the provider and model; Anthropic also needs "
+             "cache_control).",
+    "CL003": "An output limit caps what each reply can cost: a long-winded or stuck generation stops "
+             "at the limit instead of running to the model's maximum output, which can be tens of "
+             "thousands of tokens.",
+    "CL004": "Small-tier models are priced several times lower per token than flagship models "
+             "(for example Anthropic's Haiku tier against Opus). For simple tasks such as classifying "
+             "or extracting, one may be good enough; check the output quality before switching.",
+    "CL005": "A plain HTTP fetch returns the page text without running a browser. Browser MCP servers "
+             "such as Playwright MCP include a page snapshot in their responses by default, and the "
+             "model is billed for those snapshots as input tokens at each browser step.",
+}
+
 RULE_CONFIDENCE = {
     "CL001": "low",
     "CL002": "medium",
@@ -1792,6 +1813,7 @@ class _CostLeakScanner(ast.NodeVisitor):
                 snippet=self._get_snippet(node),
                 explanation=explanation,
                 recommended_fix=fix,
+                benefit=RULE_BENEFIT.get(rule_id, ""),
                 confidence=confidence or RULE_CONFIDENCE.get(rule_id, "medium"),
                 facts={label: _printable(value) for label, value in (facts or {}).items()},
                 metadata=metadata or {},

@@ -487,6 +487,8 @@ def _print_summary_table(report: ScanReport, excluded: int = 0):
         for label, value in f.facts.items():
             print(f"  {label}: {value}")
         print(f"  Fix:  {f.recommended_fix}")
+        if f.benefit:
+            print(f"  Benefit: {f.benefit}")
     print()
     if note:
         print(note)
@@ -587,6 +589,8 @@ def _generate_pr_comment(report: ScanReport) -> str:
         for label, value in f.facts.items():
             comment += f"  - {label}: `{_md_inline(value)}`\n"
         comment += f"  - Fix: {f.recommended_fix}\n"
+        if f.benefit:
+            comment += f"  - Benefit: {f.benefit}\n"
 
     if note:
         comment += f"\n> {note}\n"

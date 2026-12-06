@@ -90,6 +90,7 @@ CL002  samples/bad_support_agent.py:25  Broken Prompt Cache Prefix
   Position in prompt: character 14
   Fixed text in prompt (visible in this file): 243 characters (about 61 tokens)
   Fix:  Move dynamic content (times, IDs) to the end of the prompt or into the user message; keep the prefix static.
+  Benefit: A fixed prompt start can be served from the provider's prompt cache, where repeated input tokens are billed at a discounted rate and can be processed faster. This applies only when the fixed part is longer than the provider's minimum for caching (a few hundred to a few thousand tokens, depending on the provider and model; Anthropic also needs cache_control).
 
 CL003  samples/bad_support_agent.py:31  Missing Output Token Limit
   Confidence: high (at least 90% correct in blind reviews)
@@ -98,10 +99,11 @@ CL003  samples/bad_support_agent.py:31  Missing Output Token Limit
   Model: claude-opus-5.5
   Output limit: none
   Fix:  Add an output limit sized to the expected reply (e.g. `max_tokens=...`).
+  Benefit: An output limit caps what each reply can cost: a long-winded or stuck generation stops at the limit instead of running to the model's maximum output, which can be tens of thousands of tokens.
 ...
 ```
 
-Every fact comes from the code, so you can check it by opening the file. Token counts are approximate (about 4 characters per token).
+Every fact comes from the code, so you can check it by opening the file. `Benefit` says what fixing the finding gains, in general terms: how much it saves depends on your traffic and prices, which aren't in the code. Token counts are approximate (about 4 characters per token).
 
 **Why no dollar amounts?** What a leak costs depends on how often the code runs and what you pay per token, and neither is in the code. Earlier versions showed estimates based on assumed traffic and token counts; 0.4.0 removed them so that every number CostLint shows can be verified. See [docs/COST_MODEL.md](https://github.com/Appemout/costLint/blob/main/docs/COST_MODEL.md).
 

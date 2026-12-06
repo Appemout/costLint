@@ -23,6 +23,8 @@ class Finding(BaseModel):
     snippet: str
     explanation: str
     recommended_fix: str
+    # What fixing it gains, in general terms (no amounts: those depend on traffic and prices).
+    benefit: str = ""
     # How far the rule's findings can be trusted, measured on code CostLint wasn't tuned on
     # (docs/REAL_WORLD_TESTING.md): high, medium, low or unverified.
     confidence: Literal["high", "medium", "low", "unverified"] = "medium"
