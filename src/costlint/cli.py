@@ -20,7 +20,7 @@ CONFIDENCE_TEXT = {
     "high": "high (at least 90% correct in blind reviews)",
     "medium": "medium (correct in review so far, few real-world samples)",
     "low": "low (often wrong in blind reviews; review before acting; doesn't fail checks)",
-    "unverified": "unverified (not yet seen in real-world code)",
+    "unverified": "unverified (too few real-world findings to measure)",
 }
 # Patches need somewhere to go, so live (AI) mode writes here when --out isn't given.
 DEFAULT_PATCH_DIR = "costlint_out"

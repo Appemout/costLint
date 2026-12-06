@@ -162,3 +162,19 @@ def test_result_of_a_call_given_a_timestamp_is_not_a_timestamp():
         "    client.run(instructions=results.best['system_instruction'])\n"
     )
     assert cl002(code) == []
+
+
+@pytest.mark.parametrize("test, built_once", [
+    ("messages is None", True),
+    ("not has_system", True),
+    ("not messages or not isinstance(messages[0], SystemMessage)", True),
+    ("user.is_admin and not debug", False),   # an ordinary condition, checked on every call
+    ("mode == 'chat'", False),
+])
+def test_only_missing_checks_count_as_built_once(test, built_once):
+    code = (
+        "def f(messages, has_system, user, debug, mode):\n"
+        f"    if {test}:\n"
+        "        system_prompt = f'Time {datetime.now()}. Help.'\n"
+    )
+    assert (cl002(code) == []) is built_once
