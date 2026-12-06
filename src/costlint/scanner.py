@@ -116,20 +116,31 @@ MOCK_TOKENS = {"mock", "fake", "dummy", "stub"}
 # LangChain chat model classes whose output limit is unset (None) unless max_tokens /
 # max_output_tokens is passed: every invoke(), stream() or agent step is then uncapped.
 # Not listed on purpose: ChatAnthropic (it sends a default max_tokens: 4096 in langchain-anthropic
-# 1.9), ChatOllama and other local runtimes (no per-token bill). ChatBedrock* isn't checked yet.
+# 1.9), ChatOllama and other local runtimes (no per-token bill).
+# ChatBedrockConverse (langchain-aws 1.10) sends no maxTokens unless one is set, and Bedrock then
+# allows "the maximum allowed value for the model" (AWS InferenceConfiguration docs).
 LANGCHAIN_UNCAPPED_CHAT_MODELS = {
     "ChatOpenAI", "AzureChatOpenAI", "ChatGoogleGenerativeAI", "ChatVertexAI", "ChatDeepSeek",
     "ChatXAI", "ChatMistralAI", "ChatGroq", "ChatTogether", "ChatFireworks", "ChatPerplexity",
+    "ChatBedrockConverse",
 }
+# ChatBedrock depends on the model: Anthropic models get max_tokens=1024 by default, Amazon Nova
+# models go through the Converse API with no limit, and other providers get their own Bedrock
+# defaults. Only the Nova case is flagged.
+LANGCHAIN_BEDROCK = "ChatBedrock"
+BEDROCK_CONVERSE_MODEL_MARKERS = ("amazon.nova",)
 LANGCHAIN_GOOGLE_CHAT_MODELS = {"ChatGoogleGenerativeAI", "ChatVertexAI"}
 # langchain.chat_models.init_chat_model("openai:gpt-5.5", ...) builds one of the above.
 LANGCHAIN_INIT_CHAT_MODEL = "init_chat_model"
 # Providers whose LangChain models are capped by default or run locally.
 LANGCHAIN_EXEMPT_PROVIDERS = ("anthropic", "claude", "bedrock", "ollama", "huggingface", "llamacpp")
+# ...except bedrock_converse, which builds ChatBedrockConverse (no default limit).
+LANGCHAIN_UNCAPPED_PROVIDERS = ("bedrock_converse",)
 # Runnable methods that can attach an output limit after the model is built:
 # llm.bind(max_tokens=200), llm.invoke(messages, max_tokens=200).
 LANGCHAIN_LIMIT_METHODS = {"bind", "invoke", "ainvoke", "stream", "astream", "batch", "abatch"}
 # LiteLLM model prefixes that route to a runtime you host yourself (no per-token bill).
+LANGCHAIN_TRACKED_CLASSES = LANGCHAIN_UNCAPPED_CHAT_MODELS | {LANGCHAIN_BEDROCK, LANGCHAIN_INIT_CHAT_MODEL}
 LITELLM_LOCAL_PREFIXES = ("ollama/", "ollama_chat/", "hosted_vllm/", "vllm/", "lm_studio/", "llamafile/")
 LOCAL_HOST_MARKERS = ("localhost", "127.0.0.1", "0.0.0.0", "host.docker.internal")
 
@@ -416,12 +427,35 @@ def _leading_text(node: ast.expr) -> str:
     return ""
 
 
+def _class_body_sets_limit(node: ast.ClassDef, options: "ScanOptions") -> bool:
+    """A subclass that sets an output limit itself: `max_tokens: int = 500`, or passes
+    max_tokens=... to super().__init__ or anything else in its body."""
+    for n in ast.walk(node):
+        if isinstance(n, (ast.Assign, ast.AnnAssign)):
+            targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+            if any(_is_output_limit_arg(_full_name(t).rsplit(".", 1)[-1], options) for t in targets if _full_name(t)):
+                return True
+        elif isinstance(n, ast.keyword) and n.arg and _is_output_limit_arg(n.arg, options):
+            return True
+    return False
+
+
 def _is_mcp_package(value: object) -> bool:
     """A string shaped like an MCP server package: @playwright/mcp, mcp-server-git, ..."""
     if not isinstance(value, str) or len(value) > 120 or not _PACKAGE_LIKE.match(value.lower()):
         return False
     v = value.lower()
     return "mcp" in set(re.split(r"[@/._:-]+", v)) or "modelcontextprotocol" in v
+
+
+def _bin_executable_name(value: str) -> str | None:
+    """The command name of an installed executable's path: /app/node_modules/.bin/playwright-mcp
+    or C:\\tools\\bin\\playwright-mcp.cmd -> playwright-mcp. None for other paths."""
+    path = value.replace("\\", "/")
+    head, sep, name = path.rpartition("/")
+    if not sep or not re.search(r"(^|/)(node_modules/\.bin|\.bin|bin)$", head):
+        return None
+    return re.sub(r"\.(cmd|exe|js|mjs|cjs|ps1|sh)$", "", name) or None
 
 
 def _is_browser_mcp_server(value: str) -> bool:
@@ -431,6 +465,9 @@ def _is_browser_mcp_server(value: str) -> bool:
     tool names (mcp__puppeteer__navigate) are not server references.
     """
     v = value.lower()
+    executable = _bin_executable_name(v)
+    if executable:
+        v = executable  # /app/node_modules/.bin/playwright-mcp -> playwright-mcp
     if len(v) > 120 or "__" in v or not any(c in v for c in "-/@") or not _PACKAGE_LIKE.match(v):
         return False
     if v.endswith(_DATA_FILE_SUFFIXES):
@@ -838,12 +875,20 @@ class _CostLeakScanner(ast.NodeVisitor):
         for n in ast.walk(tree):
             if isinstance(n, ast.ImportFrom) and (n.module or "").startswith("langchain"):
                 for alias in n.names:
-                    if alias.name in LANGCHAIN_UNCAPPED_CHAT_MODELS or alias.name == LANGCHAIN_INIT_CHAT_MODEL:
+                    if alias.name in LANGCHAIN_TRACKED_CLASSES:
                         self.langchain_names[alias.asname or alias.name] = alias.name
             elif isinstance(n, ast.Import):
                 for alias in n.names:
                     if alias.name.startswith("langchain"):
                         self.langchain_modules.add(alias.asname or alias.name)
+        # Subclasses defined in this file (`class MyChat(ChatOpenAI): ...`) build the same model,
+        # unless the class body sets an output limit itself.
+        for n in ast.walk(tree):
+            if isinstance(n, ast.ClassDef) and not _class_body_sets_limit(n, options):
+                for base in n.bases:
+                    parent = self._langchain_base(base)
+                    if parent and parent != LANGCHAIN_INIT_CHAT_MODEL:
+                        self.langchain_names.setdefault(n.name, parent)
         # An output limit attached after construction: llm.bind(max_tokens=...) or
         # llm.invoke(..., max_tokens=...). Rare, but then the model isn't uncapped.
         self.langchain_limit_elsewhere = bool(self.langchain_names or self.langchain_modules) and any(
@@ -991,11 +1036,14 @@ class _CostLeakScanner(ast.NodeVisitor):
 
     def _langchain_class(self, node: ast.Call) -> str | None:
         """The LangChain class (or init_chat_model) this call constructs, if any."""
-        func = node.func
+        return self._langchain_base(node.func)
+
+    def _langchain_base(self, func: ast.expr) -> str | None:
+        """The tracked LangChain class (or init_chat_model) a name or attribute refers to."""
         if isinstance(func, ast.Name):
             return self.langchain_names.get(func.id)
         if isinstance(func, ast.Attribute) and _base_name(func) in self.langchain_modules:
-            if func.attr in LANGCHAIN_UNCAPPED_CHAT_MODELS or func.attr == LANGCHAIN_INIT_CHAT_MODEL:
+            if func.attr in LANGCHAIN_TRACKED_CLASSES:
                 return func.attr
         return None
 
@@ -1015,10 +1063,17 @@ class _CostLeakScanner(ast.NodeVisitor):
                     isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, str) and \
                     any(m in keyword.value.value for m in LOCAL_HOST_MARKERS):
                 return None  # a local server (vLLM, LM Studio, Ollama's OpenAI API): no token bill
+        if cls == LANGCHAIN_BEDROCK:
+            # Only Amazon Nova models, which ChatBedrock sends through the Converse API uncapped.
+            model = next((k.value for k in node.keywords if k.arg in ("model_id", "model")), None)
+            if not (isinstance(model, ast.Constant) and isinstance(model.value, str)
+                    and any(m in model.value.lower() for m in BEDROCK_CONVERSE_MODEL_MARKERS)):
+                return None
         if cls == LANGCHAIN_INIT_CHAT_MODEL:
             # Only judged when the provider is visible and isn't capped by default.
             provider = self._init_chat_model_provider(node)
-            if provider is None or any(p in provider for p in LANGCHAIN_EXEMPT_PROVIDERS):
+            if provider is None or (any(p in provider for p in LANGCHAIN_EXEMPT_PROVIDERS)
+                                    and not any(p in provider for p in LANGCHAIN_UNCAPPED_PROVIDERS)):
                 return None
             if any(k.arg == "configurable_fields" for k in node.keywords):
                 return None
