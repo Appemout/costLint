@@ -9,6 +9,12 @@ Found by using CostLint the way a developer would, on two apps it had never seen
 - **Frameworks CostLint can't check are named.** When scanned files import LlamaIndex, DSPy, Haystack, Semantic Kernel, CrewAI, Pydantic AI, AutoGen, smolagents, Agno or Mirascope, the terminal, the web UI, `report.json` (`unchecked_frameworks`) and the PR comment (when the action posts or updates one) say that those calls weren't analyzed, instead of a plain "No cost leaks detected!".
 
 **Fixed**
+- **CL002 makes fewer false claims about prompt positions.** On 761 files from a GitHub search, 45 findings became 15, and precision (real cost problems) went from 27% to 53%. Details in docs/REAL_WORLD_TESTING.md. What changed:
+  - Dates are no longer treated as changing on every request: a `current_date` name, `strftime("%Y-%m-%d")` held in a variable, `f"{now:%Y-%m-%d}"`, `now.year`. A date changes once a day.
+  - A position is reported only when CL002 can see every character before the changing value. A template from another module (`self.config.system_prompt.format(...)`) or a prompt of unknown length before the time (`base_prompt + f"Today: {now}"`) used to be reported as "character 0". Templates defined in the same file are now read, so their real position is shown. A date before the time is measured from its format.
+  - A list of prompt lines is measured line by line instead of being reported at character 0.
+  - A system message that is appended to the list or returned by a helper is no longer treated as the start of the prompt.
+  - A prompt built once per conversation is no longer flagged: inside `if messages is None:` or `if not has_system:`, or built before the chat loop that uses it.
 - The pre-commit hook printed nothing when it passed, so medium-severity findings such as CL003 were never seen at commit time. It now always shows its findings (`verbose: true`).
 
 ## 0.4.0

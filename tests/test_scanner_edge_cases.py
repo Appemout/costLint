@@ -253,8 +253,14 @@ class TestCL002FormatOffsets:  # E2E: live fix moved values to the end of a .for
         assert len(cl002('system_prompt = "Time {now}. You help.".format(now=datetime.now())')) == 1
 
     def test_static_field_before_dynamic_one(self):
-        code = 'system_prompt = "{company} at {now}".format(company=COMPANY, now=datetime.now())'
+        code = 'system_prompt = "{company} at {now}".format(company="Acme", now=datetime.now())'
         assert len(cl002(code)) == 1
 
     def test_positional_fields(self):
-        assert len(cl002('system_prompt = "{} {}".format(NAME, uuid4())')) == 1
+        assert len(cl002('system_prompt = "{} {}".format("Bot", uuid4())')) == 1
+
+    def test_field_of_unknown_length_before_dynamic_one_makes_no_claim(self):
+        """COMPANY is defined elsewhere: it could be 5 or 5,000 characters, so the position of
+        the time after it is unknown."""
+        code = 'system_prompt = "{company} at {now}".format(company=COMPANY, now=datetime.now())'
+        assert cl002(code) == []
