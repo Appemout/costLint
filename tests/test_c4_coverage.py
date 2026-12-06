@@ -93,3 +93,28 @@ def test_browser_mcp_binary_path_is_flagged(source):
 ], ids=["docs-file", "other-mcp-binary"])
 def test_other_paths_are_not_flagged(source):
     assert rules(source) == []
+
+
+# --- What the findings say -------------------------------------------------------------------
+
+def test_bedrock_finding_shows_model_id():
+    [finding] = scan_source(AWS + "llm = ChatBedrock(model_id='us.amazon.nova-pro-v1:0')\n")
+    assert finding.facts["Model"] == "us.amazon.nova-pro-v1:0"
+
+
+def test_subclass_finding_names_the_class_called():
+    [finding] = scan_source(OPENAI + "class MyChat(ChatOpenAI):\n    pass\nllm = MyChat(model='gpt-5.5')\n")
+    assert "MyChat (a subclass of ChatOpenAI)" in finding.explanation
+    assert finding.recommended_fix.startswith("Pass an output limit when creating it: `MyChat(..., max_tokens=...)`")
+
+
+def test_aliased_import_is_not_called_a_subclass():
+    [finding] = scan_source("from langchain_openai import ChatOpenAI as LLM\nllm = LLM(model='gpt-5.5')\n")
+    assert "subclass" not in finding.explanation
+    assert "`LLM(..., max_tokens=...)`" in finding.recommended_fix
+
+
+def test_cl005_explanation_makes_no_size_claim():
+    [finding] = scan_source("cfg = {'command': '/app/node_modules/.bin/playwright-mcp'}\n")
+    assert "far fewer" not in finding.explanation
+    assert "page snapshot in their responses by default" in finding.explanation
