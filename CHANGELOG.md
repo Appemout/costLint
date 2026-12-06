@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
+
+Fewer false alarms, CL001 off by default, and no more silent gaps: files CostLint can't read are listed, and long Windows paths are read. New coverage for AWS Bedrock in LangChain, chat-model subclasses and browser MCP servers started from a binary path. Each finding now says what fixing it gains. On the 104 test repos, 0.6.0 reports 11 fewer findings than 0.5.0: 6 false alarms fixed from blind round 8 and 5 CL001 findings, now off by default.
 
 **New**
 - **Each finding says what fixing it gains** (`Benefit:` in the terminal, the PR comment, the UI, SARIF and `report.json`'s `benefit`), such as "An output limit caps what each reply can cost". It names no amounts: those depend on your traffic and prices.
@@ -9,6 +11,7 @@
 - **CL005 recognises a browser MCP server started from an installed binary path**, such as `/app/node_modules/.bin/playwright-mcp` or `C:\tools\bin\playwright-mcp.cmd`. This was the one real miss in 0.5.0's CL005 search.
 
 **Changed**
+- **Findings name what the code uses.** The Model line reads `model_id=` too (Bedrock showed "not set in this call"). A finding on a local subclass names it, "SupportChat (a subclass of ChatOpenAI)", and its fix shows `SupportChat(..., max_tokens=...)`. CL005's explanation no longer says a plain HTTP fetch "uses far fewer tokens", which wasn't measured; it states what Playwright MCP documents: a page snapshot is included in its responses by default.
 - **CL001 (runaway loops) is off by default.** In blind rounds 4 to 8 it was wrong in all 13 of its findings, so it is now experimental: the CLI, GitHub Action, pre-commit hook and UI don't run it unless it is turned on with `enable = ["CL001"]` in `[tool.costlint]`, `--enable CL001`, or the UI's "Experimental: CL001" checkbox. `ignore` still wins over `enable`. When enabled it is still low confidence and doesn't block without `strict`. The Python API (`scan_source`, `scan_path`) still returns every rule's findings. The bundled leaky sample now shows 3 findings instead of 4.
 
 **Fixed**
