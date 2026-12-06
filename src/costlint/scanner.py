@@ -261,6 +261,8 @@ LIGHTWEIGHT_MAX_LINES = 15
 BROWSER_MCP_TOKENS = (
     "playwright", "puppeteer", "chrome-devtools", "selenium", "browserbase", "browsermcp", "hyperbrowser",
 )
+# File names that hold data about a server (fixtures, docs), never the server itself.
+_DATA_FILE_SUFFIXES = (".json", ".md", ".yaml", ".yml", ".txt", ".log", ".csv", ".html", ".png")
 # A package/command-shaped string: optional @scope/, name, optional @version.
 _PACKAGE_LIKE = re.compile(r"^(@[a-z0-9][\w.-]*/)?[a-z0-9][\w./-]*(@[\w.^~-]+)?$")
 
@@ -378,6 +380,14 @@ def _name_suggests_llm_call(name: str) -> bool:
     return not toks & NON_LLM_NAME_TOKENS
 
 
+def _is_mcp_package(value: object) -> bool:
+    """A string shaped like an MCP server package: @playwright/mcp, mcp-server-git, ..."""
+    if not isinstance(value, str) or len(value) > 120 or not _PACKAGE_LIKE.match(value.lower()):
+        return False
+    v = value.lower()
+    return "mcp" in set(re.split(r"[@/._:-]+", v)) or "modelcontextprotocol" in v
+
+
 def _is_browser_mcp_server(value: str) -> bool:
     """True for strings that name a browser-automation MCP server package or command.
 
@@ -387,6 +397,8 @@ def _is_browser_mcp_server(value: str) -> bool:
     v = value.lower()
     if len(v) > 120 or "__" in v or not any(c in v for c in "-/@") or not _PACKAGE_LIKE.match(v):
         return False
+    if v.endswith(_DATA_FILE_SUFFIXES):
+        return False  # npm-playwright-mcp.json: a data file about the server, not the server
     words = set(re.split(r"[@/._-]+", v))
     if "mcp" not in words and "modelcontextprotocol" not in v and "browsermcp" not in v:
         return False
@@ -679,6 +691,17 @@ class _CostLeakScanner(ast.NodeVisitor):
             if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
             and isinstance(n.value.value, str)
         }
+        # Catalogs of MCP servers (security scanners, registries) name browser servers without
+        # running them: a dict key, or one entry in a list of several MCP packages. A launch
+        # config names one package in its args: ["-y", "@playwright/mcp@latest", "--headless"].
+        self._catalog_ids: set[int] = set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Dict):
+                self._catalog_ids.update(id(k) for k in n.keys if isinstance(k, ast.Constant))
+            elif isinstance(n, (ast.List, ast.Tuple, ast.Set)):
+                packages = [e for e in n.elts if isinstance(e, ast.Constant) and _is_mcp_package(e.value)]
+                if len(packages) >= 3:
+                    self._catalog_ids.update(id(e) for e in packages)
 
         # Names bound to test doubles: `self.api = DummyAPI()`, `client = MockClient()`.
         self.mock_names: set[str] = set()
@@ -979,7 +1002,7 @@ class _CostLeakScanner(ast.NodeVisitor):
     def visit_Constant(self, node: ast.Constant) -> None:
         """CL005: browser-automation MCP server referenced in config/launch code."""
         value = node.value
-        if not isinstance(value, str) or id(node) in self._docstring_ids:
+        if not isinstance(value, str) or id(node) in self._docstring_ids or id(node) in self._catalog_ids:
             return
         # One finding per file: a server is usually referenced in several places.
         if not self._cl005_reported and _is_browser_mcp_server(value):
