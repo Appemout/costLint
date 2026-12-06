@@ -11,10 +11,15 @@
 **Changed**
 - **CL001 (runaway loops) is off by default.** In blind rounds 4 to 8 it was wrong in all 13 of its findings, so it is now experimental: the CLI, GitHub Action, pre-commit hook and UI don't run it unless it is turned on with `enable = ["CL001"]` in `[tool.costlint]`, `--enable CL001`, or the UI's "Experimental: CL001" checkbox. `ignore` still wins over `enable`. When enabled it is still low confidence and doesn't block without `strict`. The Python API (`scan_source`, `scan_path`) still returns every rule's findings. The bundled leaky sample now shows 3 findings instead of 4.
 
-**Fixed** (from blind round 8, 18 new repos: 28 findings, 22 correct (79%) before these fixes; see docs/REAL_WORLD_TESTING.md)
+**Fixed**
+
+From blind round 8 (18 new repos: 28 findings, 22 correct (79%) before these fixes; see docs/REAL_WORLD_TESTING.md):
 - **CL003** no longer flags LiteLLM calls to self-hosted runtimes: models starting with `ollama/`, `ollama_chat/`, `hosted_vllm/`, `vllm/`, `lm_studio/` or `llamafile/`, and `huggingface/` models sent to your own `api_base`. They have no per-token bill.
 - **CL001** counts `self.session.prompt()` (prompt_toolkit's `PromptSession`) as waiting for the user, and no longer flags a loop inside `try: ... except StopIteration:`, which reads a stream to its end.
+
+Other fixes:
 - **Files CostLint can't parse or read are reported.** Before, a file with a syntax error (for example newer syntax than the Python running CostLint), NUL bytes or a read error was skipped without a word, and a scan could say "No cost leaks detected!" without checking it. The terminal, the PR comment and `report.json` (`skipped_files`) now list such files with the reason. In the 104 test repos, 13 of about 42,500 files were affected (mostly code templates with `{{placeholders}}`).
+- **Windows: files with a path of 260 or more characters are scanned.** Windows doesn't open such paths unless long paths are enabled for the whole system, which is off by default. Before, a file with a long name in a deep folder was reported as "can't be read (No such file or directory)", and a folder deeper than 260 characters was skipped without a word. Both are now read through Windows' `\\?\` long-path form. Found when 3 files in the test repos were unreadable from a deep folder.
 
 ## 0.5.0
 
