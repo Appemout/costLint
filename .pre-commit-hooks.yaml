@@ -14,6 +14,9 @@
   description: Find LLM cost leaks (runaway agent loops, broken prompt caches, uncapped output) in Python code.
   entry: costlint scan
   args: [--fail-on-high]
+  # Show findings even when the hook passes (pre-commit hides a passing hook's output),
+  # so medium-severity findings such as CL003 are seen at commit time.
+  verbose: true
   language: python
   types: [python]
   require_serial: true

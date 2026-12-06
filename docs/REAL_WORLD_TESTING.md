@@ -2,6 +2,24 @@
 
 CostLint's rules are heuristics, so we measured them on real code rather than only on unit tests. This page records how, what we found, what we fixed, and the numbers, including the unflattering ones.
 
+## Unreleased: LangChain chat models (2026-12-06)
+
+**How the gap was found.** We used CostLint as a developer would on two apps it had never seen: an OpenAI tutoring app (one correct CL003 finding) and virattt/ai-hedge-fund, a LangChain app. The finance app got "No cost leaks detected!", yet its `max_tokens=4096` was passed only to `ChatAnthropic`: the OpenAI, DeepSeek, Gemini, xAI and Kimi models were uncapped. CostLint didn't know LangChain, which is how many applications call LLMs, and random-repo rounds hadn't shown this because most of those repos call the SDKs directly.
+
+**Results.** Every new LangChain finding was opened and judged. As in rounds 4 to 6, the judge was Claude (the AI that helped build CostLint), not an independent reviewer, so the new findings stay at *medium* confidence until a blind review.
+
+| Set | LangChain findings | Correct |
+|-----|-------------------:|--------:|
+| 10 LangChain apps never scanned before (deer-flow, chat-langchain, langchain-academy, executive-ai-assistant, RAG_Techniques, deep-searcher, local-deep-researcher, llm-examples, ask-multiple-pdfs, GenAI_Agents), before the fix below | 27 | 26 |
+| The 74 earlier test repos | 107 | 107 |
+| virattt/ai-hedge-fund | 5 | 5 |
+
+The one false alarm was a `ChatOpenAI` that is replaced by a `ChatAnthropic` on the next line and never used. Models replaced before use are now skipped. The 107 findings in the earlier repos are concentrated: 35 come from one pattern repeated in JARVIS, and 10 each from langgraph and agno examples.
+
+**Not flagged on purpose, and checked in the new apps:** limits passed as `max_tokens=config[...]` or through `**kwargs` (deer-flow), `init_chat_model(..., max_tokens=...)` (chat-langchain) and `ChatOllama` (local-deep-researcher). Known misses: `init_chat_model(model=name)` whose provider isn't visible in the file, subclasses of the chat models, and models built in another file.
+
+**No regression:** all 74 earlier repos were rescanned, and all 313 earlier findings are unchanged.
+
 ## 0.4.0: blind rounds 4, 5 and 6 (2026-12-04/05)
 
 Same method as below: scan repositories CostLint had never been tuned on, open every finding, and judge it. Findings were judged by Claude (the AI that helped build CostLint), not by an independent human reviewer, so treat the numbers as a careful self-assessment.

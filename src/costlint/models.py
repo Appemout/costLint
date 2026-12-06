@@ -57,4 +57,7 @@ class ScanReport(BaseModel):
     ignored_findings: int = Field(default=0, ge=0)
     # Findings left out because they are in the baseline (--baseline).
     baseline_findings: int = Field(default=0, ge=0)
+    # LLM frameworks CostLint doesn't check yet, with how many scanned files import each.
+    # Their calls aren't covered, so an empty result doesn't mean those calls are fine.
+    unchecked_frameworks: dict[str, int] = Field(default_factory=dict)
     patches: list[PatchResult] = Field(default_factory=list)

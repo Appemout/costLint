@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+Found by using CostLint the way a developer would, on two apps it had never seen (a LangChain finance agent and an OpenAI tutoring app).
+
+**New**
+- **LangChain support (CL003).** Chat models built without an output limit are flagged: `ChatOpenAI`, `AzureChatOpenAI`, `ChatGoogleGenerativeAI`, `ChatVertexAI`, `ChatDeepSeek`, `ChatXAI`, `ChatMistralAI`, `ChatGroq`, `ChatTogether`, `ChatFireworks`, `ChatPerplexity`, and `init_chat_model` when the provider is visible. Not flagged: `ChatAnthropic` (it sends a default limit), local models (`ChatOllama`, a `localhost` base URL), models whose limit is set through `model_kwargs`, `**kwargs`, `.bind(max_tokens=...)` or `.invoke(..., max_tokens=...)`, and models replaced before use. These findings are *medium* confidence until they've had a blind review. Before this, a LangChain app got "No cost leaks detected!" even with uncapped models.
+- **Frameworks CostLint can't check are named.** When scanned files import LlamaIndex, DSPy, Haystack, Semantic Kernel, CrewAI, Pydantic AI, AutoGen, smolagents, Agno or Mirascope, the terminal, `report.json` (`unchecked_frameworks`) and the PR comment say that those calls weren't analyzed, instead of a plain "No cost leaks detected!".
+
+**Fixed**
+- The pre-commit hook printed nothing when it passed, so medium-severity findings such as CL003 were never seen at commit time. It now always shows its findings (`verbose: true`).
+
 ## 0.4.0
 
 **No more guessed dollar amounts.** The monthly "waste" figures were based on assumed traffic (25,000 runs/month for every finding) and assumed token counts, not on your usage. They were removed so that every number CostLint shows can be checked in the code. See [docs/COST_MODEL.md](https://github.com/Appemout/costLint/blob/main/docs/COST_MODEL.md).

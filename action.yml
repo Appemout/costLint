@@ -156,9 +156,10 @@ runs:
           const marker = '<!-- costlint-report -->';
           const { owner, repo } = context.repo;
           const issue_number = context.issue.number;
-          let body = process.env.FINDINGS === '0' || !fs.existsSync(process.env.REPORT)
-            ? 'No cost leaks detected in the changed Python files.'
-            : fs.readFileSync(process.env.REPORT, 'utf8');
+          // The report also says which LLM frameworks weren't checked, even with no findings.
+          let body = fs.existsSync(process.env.REPORT)
+            ? fs.readFileSync(process.env.REPORT, 'utf8')
+            : 'No cost leaks detected in the changed Python files.';
           if (body.length > 60000) body = body.slice(0, 60000) + '\n\n_(CostLint report truncated)_\n';
           body = `${marker}\n${body}`;
           try {
