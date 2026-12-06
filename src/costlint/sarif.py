@@ -81,7 +81,8 @@ def to_sarif(findings: list[Finding], repo_path: Callable[[Finding], str]) -> di
                 "ruleId": f.rule_id,
                 "ruleIndex": rule_ids.index(f.rule_id),
                 "level": LEVELS[f.severity] if f.blocking else "warning",
-                "message": {"text": f"{f.title}: {f.explanation}{facts}\nFix: {f.recommended_fix}"},
+                "message": {"text": f"{f.title}: {f.explanation}{facts}\nFix: {f.recommended_fix}"
+                                    + (f"\nBenefit: {f.benefit}" if f.benefit else "")},
                 "locations": [
                     {
                         "physicalLocation": {

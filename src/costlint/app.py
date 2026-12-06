@@ -190,6 +190,9 @@ def render_findings_list(findings: list[Finding], unchecked: list[str] | None = 
             
             st.write("**Recommended Fix:**")
             st.write(finding.recommended_fix)
+            if finding.benefit:
+                st.write("**Benefit of fixing:**")
+                st.write(finding.benefit)
             
             with st.expander("View Code Snippet"):
                 st.code(finding.snippet, language="python")

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+**New**
+- **Each finding says what fixing it gains** (`Benefit:` in the terminal, the PR comment, the UI, SARIF and `report.json`'s `benefit`), such as "An output limit caps what each reply can cost". It names no amounts: those depend on your traffic and prices.
+
 **Changed**
 - **CL001 (runaway loops) is off by default.** In blind rounds 4 to 8 it was wrong in all 13 of its findings, so it is now experimental: the CLI, GitHub Action, pre-commit hook and UI don't run it unless it is turned on with `enable = ["CL001"]` in `[tool.costlint]`, `--enable CL001`, or the UI's "Experimental: CL001" checkbox. `ignore` still wins over `enable`. When enabled it is still low confidence and doesn't block without `strict`. The Python API (`scan_source`, `scan_path`) still returns every rule's findings. The bundled leaky sample now shows 3 findings instead of 4.
 
