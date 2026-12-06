@@ -10,6 +10,7 @@ Found by using CostLint the way a developer would, on two apps it had never seen
 
 **Fixed**
 - The pre-commit hook printed nothing when it passed, so medium-severity findings such as CL003 were never seen at commit time. It now always shows its findings (`verbose: true`).
+- **CL004** treated any model name containing `ultra` as a flagship, such as `nemotron-3-ultra` (a Fireworks model) and `stable-image-ultra` (a Bedrock image model). It now matches only Gemini Ultra names. A search of all 86 test repos found no real CL004 case, missed or flagged (see docs/REAL_WORLD_TESTING.md), so CL004 stays *unverified*.
 
 ## 0.4.0
 
