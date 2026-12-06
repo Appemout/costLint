@@ -111,8 +111,8 @@ MOCK_TOKENS = {"mock", "fake", "dummy", "stub"}
 
 # LangChain chat model classes whose output limit is unset (None) unless max_tokens /
 # max_output_tokens is passed: every invoke(), stream() or agent step is then uncapped.
-# Not listed on purpose: ChatAnthropic and ChatBedrock* (they send a default max_tokens),
-# ChatOllama and other local runtimes (no per-token bill).
+# Not listed on purpose: ChatAnthropic (it sends a default max_tokens: 4096 in langchain-anthropic
+# 1.9), ChatOllama and other local runtimes (no per-token bill). ChatBedrock* isn't checked yet.
 LANGCHAIN_UNCAPPED_CHAT_MODELS = {
     "ChatOpenAI", "AzureChatOpenAI", "ChatGoogleGenerativeAI", "ChatVertexAI", "ChatDeepSeek",
     "ChatXAI", "ChatMistralAI", "ChatGroq", "ChatTogether", "ChatFireworks", "ChatPerplexity",

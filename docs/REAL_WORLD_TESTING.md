@@ -6,11 +6,13 @@ CostLint's rules are heuristics, so we measured them on real code rather than on
 
 **How the gap was found.** We used CostLint as a developer would on two apps it had never seen: an OpenAI tutoring app (one correct CL003 finding) and virattt/ai-hedge-fund, a LangChain app. The finance app got "No cost leaks detected!", yet its `max_tokens=4096` was passed only to `ChatAnthropic`: the OpenAI, DeepSeek, Gemini, xAI and Kimi models were uncapped. CostLint didn't know LangChain, which is how many applications call LLMs, and random-repo rounds hadn't shown this because most of those repos call the SDKs directly.
 
+**Defaults checked, not assumed.** With the provider packages installed (langchain-openai 1.8.7, langchain-anthropic 1.9.0, langchain-google-genai 4.5.4, langchain-google-vertexai 3.3.0, langchain-mistralai 1.2.0, langchain-groq 1.2.1, langchain-deepseek 1.2.1, langchain-xai 1.4.1, langchain-together 0.4.0, langchain-fireworks 1.8.0, langchain-perplexity 1.5.0), every flagged class has no output limit unless one is passed (`max_tokens` / `max_output_tokens` is `None`), while `ChatAnthropic` sends `max_tokens=4096`.
+
 **Results.** Every new LangChain finding was opened and judged. As in rounds 4 to 6, the judge was Claude (the AI that helped build CostLint), not an independent reviewer, so the new findings stay at *medium* confidence until a blind review.
 
 | Set | LangChain findings | Correct |
 |-----|-------------------:|--------:|
-| 10 LangChain apps never scanned before (deer-flow, chat-langchain, langchain-academy, executive-ai-assistant, RAG_Techniques, deep-searcher, local-deep-researcher, llm-examples, ask-multiple-pdfs, GenAI_Agents), before the fix below | 27 | 26 |
+| 10 apps never scanned before, 9 of them using LangChain (deer-flow, chat-langchain, langchain-academy, executive-ai-assistant, RAG_Techniques, deep-searcher, local-deep-researcher, llm-examples, ask-multiple-pdfs; GenAI_Agents has no LangChain code), before the fix below | 27 | 26 |
 | The 74 earlier test repos | 107 | 107 |
 | virattt/ai-hedge-fund | 5 | 5 |
 
