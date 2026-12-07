@@ -342,11 +342,17 @@ def main():
         """
     )
     
-    # Privacy banner
-    st.info(
-        "🔒 **Privacy Notice:** This is a public demo sandbox. For proprietary company code, run "
-        "`costlint scan .` locally on your machine (100% offline, no data sent, no files written)."
-    )
+    # Privacy banner: the public deployment and a local run handle code differently.
+    if is_cloud:
+        st.info(
+            "🔒 **Privacy Notice:** This is a public demo sandbox. For proprietary company code, run "
+            "`costlint scan .` locally on your machine (100% offline, no data sent, no files written)."
+        )
+    else:
+        st.info(
+            "🔒 **Running locally:** scanning happens on this machine. Dry-Run Mode (on by default) "
+            "sends nothing anywhere; turning it off sends the code to GitHub Copilot to write fixes."
+        )
     
     # Main content: cloud environment shows only Paste Code, local shows both tabs
     if is_cloud:

@@ -41,6 +41,7 @@ dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.24.0",
     "pyyaml>=6.0",
+    "streamlit>=1.38.0",  # UI tests (tests/test_app_ui.py)
 ]
 all = [
     "microsoft-copilot-sdk>=2.0.4,<3; python_version >= '3.11'",
