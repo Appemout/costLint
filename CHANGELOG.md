@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+**Fixed**
+- **The web UI no longer calls a local run a "public demo sandbox".** Run on your own machine (`costlint ui`), it now says that scanning happens locally and that Dry-Run Mode sends nothing; the public-sandbox notice is shown only on public deployments.
+
+**Tests**
+- The web UI is tested in CI (Streamlit's AppTest): the privacy notice, the experimental CL001 checkbox, the Benefit text, and what public deployments turn off. `streamlit` is now part of the `dev` extra.
+
 ## 0.6.0
 
 Fewer false alarms, CL001 off by default, and no more silent gaps: files CostLint can't read are listed, and long Windows paths are read. New coverage for AWS Bedrock in LangChain, chat-model subclasses and browser MCP servers started from a binary path. Each finding now says what fixing it gains. On the 104 test repos, 0.6.0 reports 11 fewer findings than 0.5.0: 6 false alarms fixed from blind round 8 and 5 CL001 findings, now off by default.
