@@ -194,11 +194,15 @@ def helper_function():
         findings = scan_source(code)
         # Should scan successfully without crashing
         assert isinstance(findings, list)
-        # CL003 (missing max_tokens) should NOT raise false positive
-        # since **kwargs might contain max_tokens dynamically
+        # The dict is built in the same function, used only here, and has no max_tokens:
+        # every key is visible, so the missing limit is reported (blind round 9 miss).
         cl003_findings = [f for f in findings if f.rule_id == "CL003"]
-        # With **kwargs unpacking, we assume max_tokens could be supplied
-        assert len(cl003_findings) == 0, "Should not flag false positive for **kwargs"
+        assert len(cl003_findings) == 1
+        # With max_tokens in the dict, or a dict that comes from elsewhere, nothing is reported.
+        capped = code.replace('"messages": []}', '"messages": [], "max_tokens": 100}')
+        assert [f for f in scan_source(capped) if f.rule_id == "CL003"] == []
+        forwarded = "def f(client, params):\n    return client.messages.create(**params)\n"
+        assert [f for f in scan_source(forwarded) if f.rule_id == "CL003"] == []
 
     def test_syntaxerror_graceful_skip(self):
         """Regression: SyntaxError in source code should be handled gracefully.

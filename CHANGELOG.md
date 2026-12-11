@@ -2,7 +2,26 @@
 
 ## Unreleased
 
+**New**
+- **CL003 finds two kinds of calls it missed** (found by checking silent LLM calls in blind round 9):
+  - a request dict built in the same function and passed only as `**params`, such as `params = {"model": ..., "messages": ..., "stream": True}; client.chat.completions.create(**params)`. Its keys are all visible, so a missing limit is reported. A dict that is changed later, passed to another function, or holds a parameter bundle is still not judged;
+  - an endpoint passed to a helper together with the request, such as `trace_sdk_call(provider, url, client.chat.completions.create, model=..., messages=...)`, `asyncio.to_thread(...)` or a helper given `litellm.completion`. `functools.partial()` is left out, because the limit can be added when the partial is called.
+  The finding names both: `Call: client.chat.completions.create() (through trace_sdk_call())`, and its Model line reads `model` from the `**params` dict.
+
+**Changed**
+- **Scans are faster**: each file's syntax tree is walked once instead of once per check (about 15 times). On a repo of 1,852 Python files a scan took about 21 s instead of 30 to 42 s with 0.6.0; findings are unchanged.
+- **CL003's confidence is now *medium* (was *high*).** *High* means at least 90% correct in blind reviews; in blind round 9, 0.6.0 was right on 23 of 45 decided CL003 findings. The fixes below remove most of those false alarms, but they were made from the same findings, so CL003 stays *medium* until a new blind round confirms them. Medium findings still block `--fail-on-high` and the GitHub Action, as before; in SARIF, CL003's `precision` is now `medium`.
+
 **Fixed**
+
+From blind round 9 (20 new repos; with 0.6.0, about half of the CL003 findings checked were false alarms; see docs/REAL_WORLD_TESTING.md):
+- **CL003** no longer flags calls with no per-token bill:
+  - clients for a local server or a test stub: an OpenAI-style client or LangChain model whose `base_url` starts with `localhost`/`127.0.0.1` (also in an f-string), or whose API key is a visible placeholder such as `"lm-studio"`, `"ollama"`, `"EMPTY"`, `"local-only"` or `"local-stub"`. Calls made through such a client (`client.chat.completions.create`, `agent.client...`, `with OpenAI(...) as client`, or a client that wraps it) are skipped too. A key such as `"NONE"` doesn't count: apps also use it for their own API server, which may call a paid model;
+  - gpt4free (`g4f`) clients, which send requests to free providers;
+  - image-generation models such as `gemini-3-pro-image-preview` and `imagen-*`, billed per image.
+- **CL003** no longer flags a call whose limit travels in `extra_body=self.model_kwargs` (or another `*_kwargs`/`*_params` bundle), or in `extra_body={"max_tokens": ...}`.
+- **CL003** no longer mistakes non-LLM calls for LLM calls: a bare `messages.create(payload)` (a database collection such as PocketBase), and a project's own `generate_content()` method in a file whose code doesn't use Google's SDKs (imports, names and `model="gemini-..."` count; comments and docstrings don't).
+- **CL002** judges each branch of `a if cond else b` on its own, so a stored per-workspace text looked up by ID is no longer reported as a value that changes on every call.
 - **The web UI no longer calls a local run a "public demo sandbox".** Run on your own machine (`costlint ui`), it now says that scanning happens locally and that Dry-Run Mode sends nothing; the public-sandbox notice is shown only on public deployments.
 
 **Tests**
