@@ -244,7 +244,7 @@ def test_image_only_generation_needs_no_token_limit(modalities, flagged):
     """Both reviewers (Claude and GPT) marked image-only Gemini calls as false alarms."""
     code = f"def f(client):\n    return client.models.generate_content(model='m', contents='x', config=types.GenerateContentConfig(response_modalities={modalities}))\n"
     assert (rules(code) == ["CL003"]) is flagged
-    dict_code = f"def f(client):\n    return client.models.generate_content(model='m', contents='x', config={{'response_modalities': {modalities}}})\n"
+    dict_code = f"from google import genai\ndef f(client):\n    return client.models.generate_content(model='m', contents='x', config={{'response_modalities': {modalities}}})\n"
     assert (rules(dict_code) == ["CL003"]) is flagged
 
 

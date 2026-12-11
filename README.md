@@ -26,7 +26,7 @@
 
 All rules are heuristics. They are tuned to avoid noise, but they will sometimes miss leaks or flag intended code. See [real-world testing](https://github.com/Appemout/costLint/blob/main/docs/REAL_WORLD_TESTING.md) for results on 104 open-source AI repos (about 42,500 Python files, not counting tests). On code it hadn't been tuned on, two independent AI reviewers (Claude and GPT, agreeing at Cohen's kappa 0.84) found **89 to 93% of findings correct** in blind rounds 5 and 6. In blind round 8 (18 new repos, scanned with 0.5.0 from PyPI), **22 of 25 CL003 findings (88%)** were correct, judged by Claude. Almost all findings are CL003, which is also most of what CostLint reports. The other rules are less certain: in 0.5.0's targeted searches, 53% of CL002 findings were real cost problems (15 findings) and 83% of CL005 findings were real browser MCP configurations (30 sampled); CL004 has too few real-world findings to measure, and CL001 was wrong in all 13 of its findings in blind rounds 4 to 8. These were judged by Claude, not by independent reviewers. Every false alarm we could fix without context from outside the file was fixed and covered by a regression test.
 
-Each finding shows its rule's **confidence**: CL003 is *high* (its LangChain checks, added later, are *medium* until they have been through a blind review), CL002 and CL005 are *medium*, CL004 is *unverified* (one real-world finding so far, too few to measure) and CL001 is *low*.
+Each finding shows its rule's **confidence**: CL002, CL003 and CL005 are *medium* (CL003 was *high* until blind round 9, where 0.6.0 was right on about half its findings; it goes back to *high* if the next blind round confirms the fixes), CL004 is *unverified* (one real-world finding so far, too few to measure) and CL001 is *low*.
 
 **CL001 is experimental and off by default**, because its findings have almost always been false alarms. Turn it on with `enable = ["CL001"]` in `[tool.costlint]` or `--enable CL001`. Even then, its low-confidence findings are shown but don't fail `--fail-on-high` or the GitHub Action; set `strict = true` (or `--strict`) to make them block too. The Python API (`scan_source`, `scan_path`) still returns every rule's findings.
 
@@ -76,7 +76,7 @@ COST LEAK FINDINGS:
 Rule    Severity Conf.  Line   File                         Title
 ----------------------------------------------------------------------------------------------------
 CL002   [HIGH]   med    25     samples/bad_support_agent.py Broken Prompt Cache Prefix
-CL003   [MED]    high   31     samples/bad_support_agent.py Missing Output Token Limit
+CL003   [MED]    med    31     samples/bad_support_agent.py Missing Output Token Limit
 CL004   [MED]    unver  32     samples/bad_support_agent.py Over-Provisioned Flagship Model in Lightweight Function
 
 ====================================================================================================
@@ -93,7 +93,7 @@ CL002  samples/bad_support_agent.py:25  Broken Prompt Cache Prefix
   Benefit: A fixed prompt start can be served from the provider's prompt cache, where repeated input tokens are billed at a discounted rate and can be processed faster. This applies only when the fixed part is longer than the provider's minimum for caching (a few hundred to a few thousand tokens, depending on the provider and model; Anthropic also needs cache_control).
 
 CL003  samples/bad_support_agent.py:31  Missing Output Token Limit
-  Confidence: high (at least 90% correct in blind reviews)
+  Confidence: medium (usually right in review, but under 90% or on few findings; check before acting)
   Why:  LLM call has no output token limit, so the length (and cost) of every reply is decided by the model, up to its maximum.
   Call: client.chat.completions.create()
   Model: claude-opus-5.5

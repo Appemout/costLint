@@ -2,17 +2,53 @@
 
 CostLint's rules are heuristics, so we measured them on real code rather than only on unit tests. This page records how, what we found, what we fixed, and the numbers, including the unflattering ones.
 
-## Where each rule stands (2026-12-06)
+## Where each rule stands (2026-12-09)
 
 | Rule | Confidence | Latest measurement | Default |
 |---|---|---|---|
-| CL003 missing output limit | high | 88% (22 of 25), blind round 8; 91 to 95% in rounds 5 and 6 | on |
+| CL003 missing output limit | medium (was high until round 9) | 51% (23 of 45 decided), blind round 9 with 0.6.0, mostly local test servers and free services; 88% (22 of 25) in round 8; 91 to 95% in rounds 5 and 6 | on |
 | CL002 prompt cache | medium | 53% real cost problems (8 of 15), targeted GitHub search | on |
 | CL005 browser MCP | medium | 83% real configurations (25 of 30), targeted GitHub search | on |
 | CL004 flagship model | unverified | one real-world finding so far | on |
 | CL001 runaway loop | low | 0 of 13 correct, blind rounds 4 to 8 | **off** (turn on with `enable`) |
 
 Most numbers were judged by Claude, not by independent reviewers; rounds 5 and 6 were also labeled by GPT (Cohen's kappa 0.84). The sections below give each measurement, newest first.
+
+## 0.6.0: blind round 9 (2026-12-09)
+
+The released 0.6.0 (installed from PyPI) scanned 20 repos it had never seen. They were picked by a rule fixed in advance: Python repos with more than 300 stars on the GitHub topics llm, ai-agent, rag, openai, langchain, llm-agent and agentic-ai, updated in the last six months, not in our earlier rounds, skipping inference engines, and importing an LLM SDK; the first 20 by stars. They include hermes-agent, gpt4free, llama_index, crawl4ai, DeepTutor, MoneyPrinterTurbo, headroom, hindsight, nanobot and two book/course repos (ai-agent-book, ai-engineering-from-scratch).
+
+0.6.0 reported 150 findings: 149 CL003 and 1 CL002. Two repos had most of them (ai-agent-book 67, gpt4free 32), so we judged at most 5 random CL003 findings per repo (46 in all) and the CL002 finding, reading the code around each. The judge was Claude.
+
+| Rule | Judged | Correct | False alarm | Unsure |
+|---|---:|---:|---:|---:|
+| CL003 | 46 | 23 | 22 | 1 |
+| CL002 | 1 | 0 | 1 | 0 |
+
+That is 51% of the decided CL003 findings (23 of 45), far below round 8's 88%. Weighting each repo by its number of findings gives about 61%. Most false alarms had no per-token bill at all:
+- 9 calls to a local server or a test stub: eval and repro scripts that start a fake OpenAI server on `127.0.0.1`, and lab scripts that point `ChatOpenAI` at local Ollama, with keys such as `"local-only"` or `"ollama-local-no-key"`;
+- 5 gpt4free (`g4f`) calls, which go to free providers, two of them in its unit tests;
+- 3 calls whose limit travels in `extra_body=self.model_kwargs` (llama_index's ZhipuAI integration);
+- 2 calls matched by name only: a PocketBase `messages.create(payload)` and a project's own `generate_content()` method;
+- 3 others in hermes-agent eval probes (a stub fixture and a config that sets the limits).
+The CL002 false alarm was a stored per-workspace text looked up by ID, `instructions=(self.workspace_instructions(ws_id) if x is None else x)`.
+
+**Human check.** The project owner checked 10 of the 46 CL003 findings, picked at random (fixed seed). For 8 they read the code alone: 7 correct, 1 unsure (a text-to-speech call). For 2 they asked an AI to explain the code, then decided themselves: both false alarms (a local Ollama server and a gpt4free unit test). They and Claude agreed on 9 of 10.
+
+**Recall check.** We sampled 33 LLM calls on which CostLint said nothing (at most 2 per repo) and read each one. 30 were rightly silent: the limit was set, forwarded from elsewhere, or the line was a docstring, an image call or a local server. 3 were misses: a request dict built in the same function and passed as `create(**params)`, and an endpoint passed to a tracing helper, `trace_sdk_call(provider, url, client.chat.completions.create, model=..., messages=...)` (MoneyPrinterTurbo, used 9 times in one file).
+
+**Fixed after the round** (each with a regression test in `tests/test_blind9_patterns.py`):
+- CL003 skips clients for a local server or a stub (a `localhost`/`127.0.0.1` `base_url`, or a placeholder key such as `"lm-studio"`, `"EMPTY"` or `"local-only"`), calls made through them or through a client that wraps them, gpt4free, and image models such as `gemini-3-pro-image-preview`.
+- CL003 reads a limit in `extra_body` (`self.model_kwargs`, or a dict with `max_tokens`).
+- CL003 no longer treats a bare `messages.create(payload)`, or a `generate_content()` method in a file that doesn't use Google's SDKs, as an LLM call.
+- CL002 judges each branch of `a if cond else b` on its own.
+- The 3 misses: CL003 now reads a request dict that is built in the same function and used only by `**params`, and counts an endpoint passed to a helper together with `model=`/`messages=`.
+
+After the fixes, all 23 correct findings in the judged sample are still reported, 19 of the 22 false alarms are gone (the 3 hermes-agent eval probes remain), and the round's total drops from 150 to 106 findings. This was tuned on the same findings, so it isn't a fair precision measure; the next blind round will be.
+
+On the 104 older test repos the fixes removed 1 finding (an image model, correctly) and added 9 from the new miss detection. We read all 9: 8 correct (an OpenAI cookbook script passing `**payload` without a limit, Gemini calls run through `asyncio.to_thread`) and 1 false alarm (gpt-researcher's image generator, whose image model name isn't visible in the call).
+
+**Test-set note.** Rescanning the latest code of the older test repos showed that our saved copies of five of them (semantic-kernel, MetaGPT, awesome-llm-apps, AutoGPT, generative_agents) were missing files, most likely lost when the folder was moved on Windows. Comparisons between versions stay valid, since both versions scanned the same files, but those repos were tested only in part. Future rounds use fresh clones with recorded commits. On the fresh clones, 0.6.0 found 40 more findings in awesome-llm-apps; we judged 15 of them at random plus 4 in generative_agents: 17 correct, 2 false alarms (an LM Studio server on localhost and an image model, both fixed above).
 
 ## 0.5.0: blind round 8 (2026-12-06)
 

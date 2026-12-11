@@ -169,7 +169,7 @@ def test_strict_setting_in_pyproject_makes_low_confidence_block(tmp_path, monkey
 def test_confidence_levels_per_rule():
     from costlint.scanner import RULE_CONFIDENCE, scan_source
     [f] = scan_source("r = client.messages.create(model='m', messages=[])\n")
-    assert f.confidence == "high" == RULE_CONFIDENCE["CL003"]
+    assert f.confidence == "medium" == RULE_CONFIDENCE["CL003"]
     assert RULE_CONFIDENCE["CL001"] == "low"
 
 

@@ -58,7 +58,7 @@ def test_sarif_structure(tmp_path, monkeypatch):
     # CL001 is low-confidence and non-blocking, so it is a warning, not an error
     assert cl001["level"] == "warning" and by_rule["CL003"]["level"] == "warning"
     assert driver["rules"][0]["properties"]["precision"] == "low"  # CL001
-    assert driver["rules"][2]["properties"]["precision"] == "high"  # CL003
+    assert driver["rules"][2]["properties"]["precision"] == "medium"  # CL003
     assert driver["rules"][cl001["ruleIndex"]]["id"] == "CL001"
     loc = cl001["locations"][0]["physicalLocation"]
     assert loc["artifactLocation"] == {"uri": "src/agent.py", "uriBaseId": "%SRCROOT%"}
