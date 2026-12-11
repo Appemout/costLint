@@ -155,9 +155,10 @@ CLIENT_KEY_ARGS = ("api_key", "openai_api_key")
 CLIENT_URL_ARGS = ("base_url", "api_base", "openai_api_base", "azure_endpoint")
 # gpt4free (`g4f`) sends requests to free providers: no one is billed per token.
 G4F_IMPORT = re.compile(r"^\s*(?:from|import)\s+g4f\b", re.MULTILINE)
-# Gemini's generate_content() only counts in files that use Google's SDKs; elsewhere a method
-# with that name is the project's own (writer.generate_content(node, context)).
-GOOGLE_SDK_HINT = re.compile(r"google|genai|gemini|vertex|GenerateContent(?:Config|Response)", re.IGNORECASE)
+# Gemini's generate_content() only counts in files whose code (imports and names, not comments
+# or strings) refers to Google's SDKs; elsewhere a method with that name is the project's own
+# (writer.generate_content(node, context)).
+GOOGLE_SDK_HINT = re.compile(r"google|genai|gemini|vertex|GenerateContent(?:Config|Response)|GenerativeModel", re.IGNORECASE)
 # Image-generation models: output is billed per image, not capped by an output-token limit.
 IMAGE_MODEL_MARKERS = ("-image", "imagen")
 
@@ -444,6 +445,24 @@ def _leading_text(node: ast.expr) -> str:
     if isinstance(node, ast.JoinedStr) and node.values and isinstance(node.values[0], ast.Constant):
         return str(node.values[0].value)
     return ""
+
+
+def _code_names(nodes: list[ast.AST]):
+    """Imported modules, the names and attributes used in the code, and model= strings:
+    no comments, docstrings or other strings."""
+    for n in nodes:
+        if isinstance(n, ast.Import):
+            yield from (a.name for a in n.names)
+        elif isinstance(n, ast.ImportFrom):
+            yield n.module or ""
+            yield from (a.name for a in n.names)
+        elif isinstance(n, ast.Name):
+            yield n.id
+        elif isinstance(n, ast.Attribute):
+            yield n.attr
+        elif isinstance(n, ast.keyword) and n.arg == "model" and isinstance(n.value, ast.Constant) \
+                and isinstance(n.value.value, str):
+            yield n.value.value  # model="gemini-2.5-flash"
 
 
 def _is_local_client_call(call: ast.Call) -> bool:
@@ -797,13 +816,13 @@ def _is_absence_check(test: ast.expr) -> bool:
     return False
 
 
-def _built_once_nodes(tree: ast.Module) -> set[int]:
+def _built_once_nodes(nodes: list[ast.AST]) -> set[int]:
     """Ids of nodes that build a prompt once per conversation rather than on every call:
     - inside `if messages is None:` / `if not has_system:` (set up only when missing);
     - a statement assigning a name that a later loop in the same function uses
       (`system_prompt = f"..."; while True: ... ask(system_prompt, ...)`)."""
     found: set[int] = set()
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.If) and _is_absence_check(node.test):
             for stmt in node.body:
                 found.update(id(n) for n in ast.walk(stmt))
@@ -837,6 +856,9 @@ class _CostLeakScanner(ast.NodeVisitor):
         self.lines = source_code.splitlines()
         self.current_function: str | None = None
         self._cl005_reported = False
+        # Every node of the file, walked once and reused by the passes below (same order as
+        # ast.walk). Walking the tree once per pass made large repos noticeably slower.
+        nodes = list(ast.walk(tree))
         # String constants assigned in the function being visited (model = "gpt-5.5").
         self._local_strings: dict[str, str] = {}
         self._local_exprs: dict[str, ast.expr] = {}  # name -> value, for names assigned once
@@ -845,9 +867,9 @@ class _CostLeakScanner(ast.NodeVisitor):
         # Message dicts that visibly don't start the prompt: appended to a list, inserted at a
         # later index, a later element of a list literal, or returned by a helper to be placed
         # by its caller.
-        self._built_once = _built_once_nodes(tree)
+        self._built_once = _built_once_nodes(nodes)
         self._late_messages: set[int] = set()
-        for n in ast.walk(tree):
+        for n in nodes:
             if isinstance(n, ast.List):
                 self._late_messages.update(id(e) for e in n.elts[1:] if isinstance(e, ast.Dict))
             elif isinstance(n, ast.Return) and isinstance(n.value, ast.Dict):
@@ -870,7 +892,7 @@ class _CostLeakScanner(ast.NodeVisitor):
 
         # String statements (docstrings, string "comments") are ignored by CL005.
         self._docstring_ids = {
-            id(n.value) for n in ast.walk(tree)
+            id(n.value) for n in nodes
             if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
             and isinstance(n.value.value, str)
         }
@@ -880,13 +902,13 @@ class _CostLeakScanner(ast.NodeVisitor):
         self._catalog_ids: set[int] = set()
         # Loops inside `try: ... except StopIteration:`: they read an iterator to its end.
         self._ends_at_stop_iteration: set[int] = set()
-        for n in ast.walk(tree):
+        for n in nodes:
             if isinstance(n, ast.Try) and any(_catches(h, "StopIteration") for h in n.handlers):
                 for stmt in n.body:
                     self._ends_at_stop_iteration.update(
                         id(x) for x in ast.walk(stmt) if isinstance(x, (ast.While, ast.For, ast.AsyncFor))
                     )
-        for n in ast.walk(tree):
+        for n in nodes:
             if isinstance(n, ast.Dict):
                 self._catalog_ids.update(id(k) for k in n.keys if isinstance(k, ast.Constant))
             elif isinstance(n, (ast.List, ast.Tuple, ast.Set)):
@@ -899,7 +921,7 @@ class _CostLeakScanner(ast.NodeVisitor):
         # Names bound to clients for a local server or a stub: `client = OpenAI(base_url=
         # "http://localhost:1234/v1", api_key="lm-studio")`, `with OpenAI(...) as client:`.
         self.local_clients: set[str] = set()
-        for n in ast.walk(tree):
+        for n in nodes:
             if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call):
                 targets = [t for t in n.targets if isinstance(t, (ast.Name, ast.Attribute))]
                 if _tokens(_full_name(n.value.func).rsplit(".", 1)[-1]) & MOCK_TOKENS:
@@ -912,7 +934,7 @@ class _CostLeakScanner(ast.NodeVisitor):
                             and isinstance(item.optional_vars, (ast.Name, ast.Attribute)):
                         self.local_clients.add(_full_name(item.optional_vars))
         # A client that wraps a local one is local too: HeadroomClient(original_client=original).
-        wrappers = [n for n in ast.walk(tree) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)]
+        wrappers = [n for n in nodes if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)]
         changed = bool(self.local_clients)
         while changed:
             changed = False
@@ -924,12 +946,12 @@ class _CostLeakScanner(ast.NodeVisitor):
                             self.local_clients.add(_full_name(t))
                             changed = True
         self.uses_g4f = bool(G4F_IMPORT.search(source_code))
-        self.uses_google_sdk = bool(GOOGLE_SDK_HINT.search(source_code))
+        self.uses_google_sdk = any(GOOGLE_SDK_HINT.search(name) for name in _code_names(nodes))
 
         # Functions in this module that (transitively) make an LLM call, so that a loop
         # calling e.g. `classify_ticket()` is recognised as an LLM loop.
         self.local_llm_functions: set[str] = set()
-        funcs = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        funcs = [n for n in nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
         # Calls made directly in each function, computed once (the fixpoints below re-check
         # functions several times; generated files can have thousands of them).
         func_calls = {id(f): [n for n in _walk_shallow(f) if isinstance(n, ast.Call)] for f in funcs}
@@ -950,7 +972,7 @@ class _CostLeakScanner(ast.NodeVisitor):
             isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
             and n.func.attr.startswith("send_message")
             and any(k.arg in ("generation_config", "config") or k.arg is None for k in n.keywords)
-            for n in ast.walk(tree)
+            for n in nodes
         )
 
         # Gemini's legacy SDK sets the output limit on the model object:
@@ -958,7 +980,7 @@ class _CostLeakScanner(ast.NodeVisitor):
         self.model_level_output_limit = any(
             isinstance(n, ast.Call) and _full_name(n.func).endswith("GenerativeModel")
             and any(k.arg in ("generation_config", "config") or k.arg is None for k in n.keywords)
-            for n in ast.walk(tree)
+            for n in nodes
         )
 
         # LangChain chat model classes imported in this file: local name -> class name, and
@@ -966,7 +988,7 @@ class _CostLeakScanner(ast.NodeVisitor):
         self.langchain_names: dict[str, str] = {}
         self.langchain_subclasses: set[str] = set()
         self.langchain_modules: set[str] = set()
-        for n in ast.walk(tree):
+        for n in nodes:
             if isinstance(n, ast.ImportFrom) and (n.module or "").startswith("langchain"):
                 for alias in n.names:
                     if alias.name in LANGCHAIN_TRACKED_CLASSES:
@@ -977,7 +999,7 @@ class _CostLeakScanner(ast.NodeVisitor):
                         self.langchain_modules.add(alias.asname or alias.name)
         # Subclasses defined in this file (`class MyChat(ChatOpenAI): ...`) build the same model,
         # unless the class body sets an output limit itself.
-        for n in ast.walk(tree):
+        for n in nodes:
             if isinstance(n, ast.ClassDef) and not _class_body_sets_limit(n, options):
                 for base in n.bases:
                     parent = self._langchain_base(base)
@@ -991,7 +1013,7 @@ class _CostLeakScanner(ast.NodeVisitor):
             and n.func.attr in LANGCHAIN_LIMIT_METHODS
             and any((k.arg is None and n.func.attr == "bind") or (k.arg and _is_output_limit_arg(k.arg, options))
                     for k in n.keywords)
-            for n in ast.walk(tree)
+            for n in nodes
         )
 
         # Models built and then replaced before use, e.g. a provider switch left in place:
@@ -999,7 +1021,7 @@ class _CostLeakScanner(ast.NodeVisitor):
         #   model = ChatAnthropic(model="claude-sonnet-5")
         self.overwritten_calls: set[int] = set()
         if self.langchain_names or self.langchain_modules:
-            for n in ast.walk(tree):
+            for n in nodes:
                 body = getattr(n, "body", None)
                 if not isinstance(body, list):
                     continue
@@ -1051,26 +1073,36 @@ class _CostLeakScanner(ast.NodeVisitor):
         self._local_exprs = {name: values[0] for name, values in assigned.items() if len(values) == 1}
         # Request dicts built here and used only once, by `**name`: their keys are all visible.
         old_dicts = self._splat_dicts
-        loads: dict[str, int] = {}
-        for n in ast.walk(node):
-            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
-                loads[n.id] = loads.get(n.id, 0) + 1
-        self._splat_dicts = {
+        candidates = {
             name: value for name, value in self._local_exprs.items()
-            if isinstance(value, ast.Dict) and None not in value.keys and loads.get(name) == 1
+            if isinstance(value, ast.Dict) and None not in value.keys
             and all(isinstance(k, ast.Constant) and isinstance(k.value, str) for k in value.keys)
         }
+        if candidates:  # most functions build no dict: skip the walk
+            loads: dict[str, int] = {}
+            for n in ast.walk(node):
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in candidates:
+                    loads[n.id] = loads.get(n.id, 0) + 1
+            candidates = {name: value for name, value in candidates.items() if loads.get(name) == 1}
+        self._splat_dicts = candidates
         self._check_flagship_model_in_function(node)
         self.generic_visit(node)
         self.current_function, self._local_strings = old_func, old_strings
         self._local_exprs, self._splat_dicts = old_exprs, old_dicts
 
     def _model_fact(self, node: ast.Call) -> str:
-        """The model a call uses, as far as this file shows it."""
+        """The model a call uses, as far as this file shows it, including a model= key in a
+        request dict passed as **params (see _splat_dicts)."""
+        pairs = []
         for keyword in node.keywords:
-            if keyword.arg not in ("model", "model_name", "model_id"):
+            if keyword.arg is not None:
+                pairs.append((keyword.arg, keyword.value))
+            elif isinstance(keyword.value, ast.Name) and keyword.value.id in self._splat_dicts:
+                splat = self._splat_dicts[keyword.value.id]
+                pairs.extend((k.value, v) for k, v in zip(splat.keys, splat.values))
+        for arg, value in pairs:
+            if arg not in ("model", "model_name", "model_id"):
                 continue
-            value = keyword.value
             if isinstance(value, ast.Constant) and isinstance(value.value, str):
                 return value.value
             if isinstance(value, ast.Name):
@@ -1111,7 +1143,7 @@ class _CostLeakScanner(ast.NodeVisitor):
                 ),
                 fix=self._output_limit_fix(node),
                 facts={
-                    "Call": f"{_full_name(node.func)}()",
+                    "Call": self._call_fact(node),
                     "Model": self._model_fact(node),
                     "Output limit": "none",
                 },
@@ -1930,25 +1962,37 @@ class _CostLeakScanner(ast.NodeVisitor):
                 return True  # extra_body={"max_tokens": 500}
         return False
 
+    def _call_fact(self, node: ast.Call) -> str:
+        """client.chat.completions.create(), or for a helper that makes the call:
+        client.chat.completions.create() (through trace_sdk_call())."""
+        helper = f"{_full_name(node.func)}()"
+        endpoint = self._passed_endpoint(node)
+        return f"{_full_name(endpoint)}() (through {helper})" if endpoint is not None else helper
+
     def _passes_endpoint(self, node: ast.Call) -> bool:
-        """A helper that makes the call for you: trace_sdk_call(provider, url,
+        return self._passed_endpoint(node) is not None
+
+    def _passed_endpoint(self, node: ast.Call) -> ast.Attribute | None:
+        """The endpoint handed to a helper that makes the call for you, e.g.
+        client.chat.completions.create in trace_sdk_call(provider, url,
         client.chat.completions.create, model=..., messages=...) or asyncio.to_thread(...).
         functools.partial() is left out: the limit can be added when the partial is called."""
         if not node.args or _full_name(node.func).rsplit(".", 1)[-1] == "partial":
-            return False
+            return None
         if not {k.arg for k in node.keywords if k.arg} & {"model", "messages", "contents", "input"}:
-            return False
+            return None
         for arg in node.args:
             if not isinstance(arg, ast.Attribute):
                 continue
             parts = _full_name(arg).split(".")
-            if len(parts) >= 3 and parts[-2].lower() in COMPLETION_OBJECTS and parts[-1] in COMPLETION_METHODS                     and parts[-3].lower() not in NON_COMPLETION_PARENTS:
-                return True
+            if (len(parts) >= 3 and parts[-2].lower() in COMPLETION_OBJECTS and parts[-1] in COMPLETION_METHODS
+                    and parts[-3].lower() not in NON_COMPLETION_PARENTS):
+                return arg
             if parts[-1] in COMPLETION_FUNCS and self.uses_google_sdk:
-                return True
+                return arg
             if len(parts) == 2 and parts[0] == "litellm" and parts[-1] in COMPLETION_FUNCTIONS:
-                return True  # trace(litellm.completion, model=..., messages=...)
-        return False
+                return arg  # trace(litellm.completion, model=..., messages=...)
+        return None
 
     def _uses_local_client(self, node: ast.Call) -> bool:
         """The call is made on a client for a local server or a stub (see _is_local_client_call):

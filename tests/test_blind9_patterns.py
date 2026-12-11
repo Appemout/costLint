@@ -169,6 +169,16 @@ def test_cl003_own_generate_content_method_is_not_gemini():
     assert rules(code) == []
 
 
+def test_cl003_own_generate_content_with_google_in_a_comment():
+    """Only code counts: a docstring or comment that mentions Google doesn't make it Gemini."""
+    code = (
+        '"""Writes sections; not Google Gemini, our own model."""\n'
+        "# see google docs\n"
+        "class O:\n    def run(self, node):\n        return self.writer.generate_content(node)\n"
+    )
+    assert rules(code) == []
+
+
 def test_cl003_gemini_generate_content_still_flagged():
     code = (
         "from google import genai\n"
@@ -280,3 +290,26 @@ def test_cl003_none_key_to_own_server_is_still_flagged():
         "    return client.chat.completions.create(messages=msgs, model=m, stream=True)\n"
     )
     assert rules(code) == ["CL003"]
+
+
+# ---------------------------------------------------------------- finding text for the new detections
+
+def _facts(code):
+    [f] = [f for f in scan_source(code) if f.rule_id == "CL003"]
+    return f.facts
+
+
+def test_model_fact_reads_the_params_dict():
+    code = (
+        "def step(client, msgs):\n"
+        '    params = {"model": "gpt-4o", "messages": msgs}\n'
+        "    return client.chat.completions.create(**params)\n"
+    )
+    assert _facts(code)["Model"] == "gpt-4o"
+
+
+def test_call_fact_names_the_endpoint_and_the_helper():
+    code = "def f(client, msgs):\n    return trace_sdk_call('openai', None, client.chat.completions.create, model='gpt-4o', messages=msgs)\n"
+    facts = _facts(code)
+    assert facts["Call"] == "client.chat.completions.create() (through trace_sdk_call())"
+    assert facts["Model"] == "gpt-4o"
