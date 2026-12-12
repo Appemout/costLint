@@ -223,10 +223,11 @@ def test_cl002_conditional_lookup_is_not_dynamic():
 
 def test_cl002_conditional_with_time_still_flagged():
     code = (
-        "def f(client, m, x):\n"
-        '    return client.messages.create(model=m, max_tokens=100, system=(f"Now: {datetime.now()} rules" if x else "rules"), messages=[])\n'
+        "def f(client, m, x, history):\n"
+        '    return client.messages.create(model=m, max_tokens=100, system=(f"Now: {datetime.now()} rules" if x else "rules"), messages=history)\n'
     )
     assert rules(code) == ["CL002"]
+    assert rules(code.replace("messages=history", "messages=[]")) == []  # one question: nothing cached after it
 
 
 # ---------------------------------------------------------------- misses found by the recall check

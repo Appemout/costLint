@@ -41,10 +41,38 @@ Not a problem when:
 An outer chat loop that waits for the user is judged on its own; an agent loop inside it (or in a
 function it calls) is a separate finding.
 
-**CL002: Broken prompt-cache prefix.** A system prompt is built per call or session, and a value
-that changes per request (the current time, a UUID, a request or session ID) appears near its
-start. That stops the provider from caching the rest of the prompt. Not a problem for a value that
-changes once a day (a date), or a prompt built once and reused.
+**CL002: Broken prompt-cache prefix.** A system prompt (or system message) is built per call
+or per conversation, and a value that changes appears before fixed text that could otherwise be
+cached. Providers cache the longest identical start of a request, so everything after the
+changing value (the rest of the system prompt, and the chat history after it) is billed at the
+full price again. Two kinds of value count:
+- **changes on every request**: the time of day (`datetime.now()`, `time.time()`, a timestamp
+  with hours or minutes), a request or trace ID, a fresh `uuid4()`, a random choice;
+- **changes per user or per conversation**: a user, session, conversation or thread ID, the
+  user's name, or the time taken once when a conversation starts. The cache still works inside
+  one conversation, but the shared prompt after it can't be reused across users, and each
+  conversation pays full price for its first message.
+
+Not a problem when:
+- the value changes at most once a day (a date such as `"%Y-%m-%d"` or `date.today()`);
+- the prompt is built once for everyone (at import, or in the `__init__` of a long-lived
+  service object) and reused for all users and requests;
+- nothing cacheable comes after the changing value: it is at the end of the system prompt and
+  no chat history follows, or it is in the newest user message. (A value that changes on every
+  request breaks the cache for everything after it, including chat history. A value that only
+  changes per user or per conversation matters only before fixed text shared by all users: that
+  conversation's own history is not shared anyway.)
+- the message with the value is added *after* the history (`history + [time_note]`, or appended
+  to the end of a stored conversation): everything before it still caches, and later turns keep
+  it unchanged;
+- something earlier in the prompt already changes on every request (memory retrieved for the
+  new question, a summary rebuilt each turn, the newest question itself): what comes after it
+  can't be cached anyway, so moving the value alone saves nothing;
+- the call is a single question with no chat history and the fixed text you can see is short
+  (well under about 1,000 tokens, roughly 4,000 characters), so nothing was cached anyway;
+- the text isn't a system prompt sent to an LLM (a log line, a file name, a title).
+
+If the fixed text or how the prompt is reused is in another file, use **unsure**.
 
 **CL003: Missing output-token limit.** A real LLM text-generation call has no output limit: no
 `max_tokens` / `max_output_tokens` / `max_completion_tokens` (or equivalent), no config object or

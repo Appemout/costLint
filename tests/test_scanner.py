@@ -42,8 +42,9 @@ while True:
 from datetime import datetime
 import uuid
 
-def build():
+def build(history):
     SYSTEM_PROMPT = f"Time: {datetime.now()} ID: {uuid.uuid4()}\\nYou are helpful."
+    return client.messages.create(system=SYSTEM_PROMPT, messages=history)
 """
         findings = scan_source(code)
         cl002_findings = [f for f in findings if f.rule_id == "CL002"]
@@ -55,11 +56,12 @@ def build():
         code = """
 from datetime import datetime
 
-def build():
+def build(history):
     message = {
         "role": "system",
         "content": f"Current time: {datetime.now()}\\nYou are helpful."
     }
+    return [message, *history]
 """
         findings = scan_source(code)
         cl002_findings = [f for f in findings if f.rule_id == "CL002"]
@@ -298,8 +300,9 @@ SYSTEM_PROMPT = f"Limit results to {MAX_SEARCHES} items and {DEFAULT_LIMIT} reco
         """CL002 SHOULD flag system prompts with genuinely dynamic content."""
         code = """
 from datetime import datetime
-def build():
+def build(history):
     BROWSER_SYSTEM_PROMPT = f"Today is {datetime.today()} - act accordingly"
+    return client.messages.create(system=BROWSER_SYSTEM_PROMPT, messages=history)
 """
         findings = scan_source(code)
         cl002_findings = [f for f in findings if f.rule_id == "CL002"]
@@ -309,11 +312,11 @@ def build():
         """CL002 SHOULD flag system= keyword argument with dynamic content."""
         code = """
 from datetime import datetime
-def ask():
+def ask(history):
     response = client.messages.create(
         model="claude-3-sonnet",
         system=f"Current time: {datetime.now()}",
-        messages=[]
+        messages=history,
     )
 """
         findings = scan_source(code)

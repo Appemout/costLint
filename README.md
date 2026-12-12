@@ -19,7 +19,7 @@
 | Rule | Severity | Flags | Recommended fix |
 |------|----------|-------|-----------------|
 | **CL001** (experimental, off by default) | 🔴 High | A loop that keeps calling (and billing) an LLM with no turn, attempt, time or budget limit: an **agent loop** that feeds the model's answer or tool results back until the model itself stops, a **retry** on errors or on a failed check of the reply with no attempt limit, or a loop with **no exit**. Only real LLM calls count (SDK endpoints, functions in the file that make one, LangChain chat models, names such as `ask_llm()`). Loops paced by a person, a queue or a clock, and retries of errors that aren't billed (429, 404, context too long), are skipped | Count the turns (`for turn in range(MAX_TURNS):`) and stop or raise at the limit |
-| **CL002** | 🔴 High | A system prompt **built inside a function** (so per call) with per-request values (`datetime.now()`, `uuid4()`, `session_id`, …) in its **first 250 characters**: a `*system*`/`*instructions*` variable, a `system=`/`instructions=`/`system_instruction=` argument, or a `{"role": "system"}` message. This changes the cacheable prefix on every call. Module-level prompts (built once at import) and date-only values (`%Y-%m-%d`, `date.today()`, changing once a day) are not flagged. Since 0.5.0, a position is reported only when every character before the changing value is visible in the file (a template from another module gives no finding), and prompts built once per conversation (`if messages is None:`, or before the chat loop that uses them) are not flagged | Keep the prompt prefix static; move dynamic values to the end or into the user message |
+| **CL002** | 🔴 High | A system prompt **built inside a function** (so per call) has a changing value (`datetime.now()`, `uuid4()`, a request ID, …) **before content the provider could cache**: the chat history, or about 1,000 tokens (4,000 characters) or more of fixed text. Checked in a `*system*`/`*instructions*` variable, a `system=`/`instructions=`/`system_instruction=` argument, a `SystemMessage(...)`, or a `{"role": "system"}` message. A value that differs per user or conversation (`user_id`, `session_id`, …) is reported only when shared fixed text of cache size follows it, since that user's own history can't be shared anyway. Not flagged: module-level prompts (built once at import), date-only values (`%Y-%m-%d`, `date.today()`), prompts built once per conversation (`if messages is None:`), and a short prompt for one question with no history after it, which was never cached. (Before the CL002 rebuild, the rule looked only at whether the value was in the first 250 characters.) | Move the changing value to the end: after the fixed text and the history, for example into the newest user message |
 | **CL003** | 🟡 Medium | Completion calls without `max_tokens`, `max_output_tokens`, `max_completion_tokens`, a `config=`/`generation_config=` object or `**kwargs`: OpenAI (`chat.completions.create`/`.parse`, `responses.create`, legacy `ChatCompletion.create`), Anthropic (`messages.create`), Gemini (`generate_content`, `chats.create`, `start_chat`), instructor, and LiteLLM (`completion`/`acompletion`). Since 0.5.0, also LangChain chat models built without a limit (`ChatOpenAI`, `AzureChatOpenAI`, `ChatGoogleGenerativeAI`, `ChatVertexAI`, `ChatDeepSeek`, `ChatXAI`, `ChatMistralAI`, `ChatGroq`, ..., and `init_chat_model` with a visible provider), plus `ChatBedrockConverse`, `ChatBedrock` with an Amazon Nova model, and subclasses of these classes defined in the same file. `ChatAnthropic` (which sends a default limit), `ChatBedrock` with other models and local models such as `ChatOllama` are not flagged | Add an output limit sized to the expected reply |
 | **CL004** | 🟡 Medium | A flagship model (`opus`, `fable`, `mythos`, `astra`, `o1`, `o3`, `gpt-4.5`, `gpt-*-pro`, Gemini Ultra, plus your `flagship-models`) in a lightweight function: one whose name says classify/route/tag/extract/parse/…, or one that is short (≤15 lines) with a single LLM call and no loops | If quality allows, use the provider's small tier (a Haiku-, mini- or Flash-class model) |
 | **CL005** | 🟢 Low | A browser-automation MCP server package or command (e.g. `@playwright/mcp`, `puppeteer-mcp-server`, `@modelcontextprotocol/server-puppeteer`, `chrome-devtools-mcp`), also when started from an installed binary path such as `node_modules/.bin/playwright-mcp`, reported once per file. Since 0.5.0, catalogs that only list servers (dict keys, lists of several MCP packages) are not reported. Informational: it can't tell whether the agent only reads pages | If pages are only read, use a plain HTTP fetch tool |
@@ -75,24 +75,24 @@ COST LEAK FINDINGS:
 ----------------------------------------------------------------------------------------------------
 Rule    Severity Conf.  Line   File                         Title
 ----------------------------------------------------------------------------------------------------
-CL002   [HIGH]   med    25     samples/bad_support_agent.py Broken Prompt Cache Prefix
-CL003   [MED]    med    31     samples/bad_support_agent.py Missing Output Token Limit
-CL004   [MED]    unver  32     samples/bad_support_agent.py Over-Provisioned Flagship Model in Lightweight Function
+CL002   [HIGH]   med    26     samples/bad_support_agent.py Broken Prompt Cache Prefix
+CL003   [MED]    med    32     samples/bad_support_agent.py Missing Output Token Limit
+CL004   [MED]    unver  33     samples/bad_support_agent.py Over-Provisioned Flagship Model in Lightweight Function
 
 ====================================================================================================
 DETAILS
 ====================================================================================================
 
-CL002  samples/bad_support_agent.py:25  Broken Prompt Cache Prefix
+CL002  samples/bad_support_agent.py:26  Broken Prompt Cache Prefix
   Confidence: medium (usually right in review, but under 90% or on few findings; check before acting)
-  Why:  System prompt has dynamic content in its first 250 characters, invalidating the prompt cache prefix on every call.
+  Why:  The system prompt has a value that changes on every request, and the chat history and 229 characters (about 57 tokens) of fixed text come after it. Providers cache only an identical prompt start, so everything after the changing value is billed at the full input price on every call instead of the cached price.
   Changing value: datetime.now()
-  Position in prompt: character 14
-  Fixed text in prompt (visible in this file): 243 characters (about 61 tokens)
-  Fix:  Move dynamic content (times, IDs) to the end of the prompt or into the user message; keep the prefix static.
+  Changes: on every request
+  Cacheable content after it: the chat history and 229 characters (about 57 tokens) of fixed text
+  Fix:  Move the changing value to the end: after the fixed text and the history, for example into the newest user message.
   Benefit: A fixed prompt start can be served from the provider's prompt cache, where repeated input tokens are billed at a discounted rate and can be processed faster. This applies only when the fixed part is longer than the provider's minimum for caching (a few hundred to a few thousand tokens, depending on the provider and model; Anthropic also needs cache_control).
 
-CL003  samples/bad_support_agent.py:31  Missing Output Token Limit
+CL003  samples/bad_support_agent.py:32  Missing Output Token Limit
   Confidence: medium (usually right in review, but under 90% or on few findings; check before acting)
   Why:  LLM call has no output token limit, so the length (and cost) of every reply is decided by the model, up to its maximum.
   Call: client.chat.completions.create()

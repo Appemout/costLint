@@ -32,11 +32,11 @@ FIX_TEMPLATES = {
         "stop when the limit is reached; keep its other behaviour unchanged."
     ),
     "CL002": (
-        "the system prompt contains per-request values (timestamps, IDs, random values) in its "
-        "first 250 characters. Keep the information but move it out of the prefix: if the user "
-        "message is built in this file, move the values into the user message (preferred); "
-        "otherwise put them after all static text of the system prompt, at least 250 characters "
-        "in. Never delete the values; the model may rely on them."
+        "the system prompt has a changing value (a timestamp, ID or random value) before fixed "
+        "text or the chat history, so nothing after it can be read from the prompt cache. Keep "
+        "the information but move it to the end: if the newest user message is built in this "
+        "file, move the values into the user message (preferred); otherwise put them after all "
+        "fixed text of the system prompt. Never delete the values; the model may rely on them."
     ),
     "CL003": (
         "the LLM call has no output limit. Add `max_tokens` (or this SDK's equivalent "

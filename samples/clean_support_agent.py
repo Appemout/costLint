@@ -2,7 +2,7 @@
 Reference optimized version of customer support agent.
 
 All 4 cost leaks from bad_support_agent.py are fixed:
-- Static prompt prefix (no dynamic content in first 250 chars)
+- Static system prompt (no changing values before the fixed text or history)
 - Lightweight model (claude-haiku-5.5) for classification
 - max_tokens=250 on LLM call
 - while loop with max_turns guard

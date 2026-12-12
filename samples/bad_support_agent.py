@@ -2,7 +2,7 @@
 Example customer support agent with 4 deliberately planted cost leaks.
 
 Intentional bugs for CostLint demo:
-- CL002: Dynamic system prompt (datetime + uuid in first 250 chars)
+- CL002: Changing values (datetime + uuid) at the start of the system prompt, before the ticket's history
 - CL004: Flagship model (claude-opus-5.5) in lightweight classify_ticket function
 - CL003: Missing max_tokens in LLM call
 - CL001: while True loop without max_turns guard
@@ -15,13 +15,14 @@ from openai import OpenAI
 client = OpenAI()
 
 
-def classify_ticket(ticket_text: str) -> dict:
+def classify_ticket(ticket_text: str, history: list) -> dict:
     """
     CL004: Over-provisioned flagship model in lightweight helper.
     This function is short and performs simple classification, but uses claude-opus-5.5.
     """
     # CL002: Broken prompt cache prefix. The system prompt is rebuilt on every call and
-    # starts with per-request values, so its cacheable prefix is different every time.
+    # starts with per-request values, so the rules and the ticket's history after them
+    # can never be read from the prompt cache.
     system_prompt = f"""Current time: {datetime.now()} | Session ID: {uuid.uuid4()}
 
 You are an enterprise billing support assistant. Classify incoming customer tickets by urgency and category.
@@ -32,6 +33,7 @@ Respond with structured JSON: {{"urgency": "high|medium|low", "category": "billi
         model="claude-opus-5.5",
         messages=[
             {"role": "system", "content": system_prompt},
+            *history,
             {
                 "role": "user",
                 "content": f"Classify this ticket: {ticket_text}",
@@ -55,7 +57,7 @@ def process_support_queue():
     while True:
         for ticket in tickets:
             try:
-                result = classify_ticket(ticket)
+                result = classify_ticket(ticket, history=[])
                 print(f"Processed: {result}")
 
                 # CL001: No break guard based on attempt counter

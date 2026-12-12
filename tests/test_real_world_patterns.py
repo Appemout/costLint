@@ -393,12 +393,16 @@ def test_singular_instruction_variable_is_not_a_system_prompt():  # was a false 
 
 
 def test_instructions_and_system_variables_still_checked():
-    assert rules('def f():\n    instructions = f"{datetime.now()} You are a bot."\n') == ["CL002"]
-    assert rules('def f():\n    SYSTEM_MSG = f"{uuid4()} You are a bot."\n') == ["CL002"]
+    assert rules('def f(history):\n    instructions = f"{datetime.now()} You are a bot."\n'
+                 '    return client.responses.create(instructions=instructions, input=history)\n') == ["CL002", "CL003"]
+    assert rules('def f(history):\n    SYSTEM_MSG = f"{uuid4()} You are a bot."\n'
+                 '    return [{"role": "system", "content": SYSTEM_MSG}, *history]\n') == ["CL002"]
 
 
 def test_cl002_fix_moves_dynamic_values_instead_of_deleting():  # live run deleted the date
-    findings = scan_source('def f():\n    SYSTEM_PROMPT = f"Now: {datetime.now()}. You are a researcher."\n', "a.py")
+    findings = scan_source('def f(history):\n    SYSTEM_PROMPT = f"Now: {datetime.now()}. You are a researcher."\n'
+                           '    return [{"role": "system", "content": SYSTEM_PROMPT}, *history]\n', "a.py")
+    assert [f.rule_id for f in findings] == ["CL002"]
     prompt = patcher.build_prompt("x = 1\n", findings)
     assert "into the user message (preferred)" in prompt and "Never delete" in prompt
 
