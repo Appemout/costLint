@@ -47,18 +47,31 @@ def test_cl003_model_from_function_local_and_unknown():
     ]
 
 
-def test_cl002_facts_show_the_changing_value_and_position():
+def test_cl002_facts_show_the_changing_value_and_what_follows():
     code = (
         "from datetime import datetime\n"
-        "def build(user_id):\n"
+        "def build(user_id, history):\n"
         "    system_prompt = f'You are support. Request {user_id} at {datetime.now()}.' + ' Be brief.'\n"
-        "    return system_prompt\n"
+        "    return client.chat(messages=[{'role': 'system', 'content': system_prompt}, *history])\n"
     )
     [f] = scan_source(code)
     assert f.rule_id == "CL002"
+    # user_id comes first, but only that user's own history follows it; the time breaks the cache
+    assert f.facts == {
+        "Changing value": "datetime.now()",
+        "Changes": "on every request",
+        "Cacheable content after it": "the chat history and 11 characters (about 3 tokens) of fixed text",
+    }
+    assert "the chat history and 11 characters (about 3 tokens) of fixed text come after it" in f.explanation
+
+
+def test_cl002_per_user_value_before_shared_rules():
+    rules = "x" * 4000
+    code = f"def build(user_id):\n    system_prompt = f'User {{user_id}}. {rules}'\n"
+    [f] = scan_source(code)
     assert f.facts["Changing value"] == "user_id"
-    assert f.facts["Position in prompt"] == "character 25"
-    assert f.facts["Fixed text in prompt (visible in this file)"] == "40 characters (about 10 tokens)"
+    assert f.facts["Changes"] == "per user or conversation"
+    assert f.facts["Cacheable content after it"] == "4,002 characters (about 1,000 tokens) of fixed text"
 
 
 @pytest.mark.parametrize(
@@ -70,7 +83,8 @@ def test_cl002_facts_show_the_changing_value_and_position():
     ],
 )
 def test_cl002_changing_value_for_other_string_builders(expr, changing):
-    code = f"import uuid\nfrom datetime import datetime\ndef f(name):\n    system_prompt = {expr}\n"
+    code = (f"import uuid\nfrom datetime import datetime\ndef f(name, history):\n    system_prompt = {expr}\n"
+            "    return client.chat(system=system_prompt, messages=history)\n")
     [f] = scan_source(code)
     assert f.facts["Changing value"] == changing
 

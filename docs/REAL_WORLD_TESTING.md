@@ -9,7 +9,7 @@ Judged findings from these rounds are kept as an answer key in [benchmark/](../b
 | Rule | Confidence | Latest measurement | Default |
 |---|---|---|---|
 | CL003 missing output limit | medium (was high until round 9) | 51% (23 of 45 decided), blind round 9 with 0.6.0, mostly local test servers and free services; 88% (22 of 25) in round 8; 91 to 95% in rounds 5 and 6 | on |
-| CL002 prompt cache | medium | 53% real cost problems (8 of 15), targeted GitHub search | on |
+| CL002 prompt cache | medium | rebuilt: 64% (7 of 11 decided) on 868 new GitHub files before that round's fixes; 7 of 7 on the frozen test repos | on |
 | CL005 browser MCP | medium | 83% real configurations (25 of 30), targeted GitHub search | on |
 | CL004 flagship model | unverified | one real-world finding so far | on |
 | CL001 runaway loop | low | rebuilt: 80% (55 of 69 decided) on 670 new GitHub files before that round's fixes; the old rule was 0 of 17 in blind rounds 4 to 10 | **off** (turn on with `enable`) |
@@ -33,6 +33,36 @@ That is 80% of decided findings. In a random sample of 40 loops it stayed silent
 **Frozen test repos.** On the 172 frozen repos the rebuilt rule reported 61 loops: 40 correct (30 agent loops in learn-claude-code, five retry loops in babyagi, and agent loops in agentops, generative-ai, anthropic-cookbook, deepeval and openai-cookbook) and 21 false alarms. 18 of the false alarms were openai-agents-python examples whose loops wait for a person through helpers defined in another file (`input_with_fallback()`, `confirm_with_fallback()`), `prompt_yes_no()`, `loop.run_in_executor(None, input)` or the SDK's `while result.interruptions:` approval loop. After the fixes it reports 40 loops there, all judged correct. The old CL001 reported 9.
 
 All verdicts were made by Claude, not by people. CL001 stays off by default and *low* confidence until a fresh blind round confirms the fixes.
+
+## CL002 rebuild (2026-12-12)
+
+The old CL002 reported a changing value (a time, an ID) in the first 250 characters of a system prompt. That misses the point of prompt caching: a provider caches an identical prompt *start*, so the changing value costs money only when something cacheable comes *after* it. A one-off question with a short prompt was never cached, and a time at the very end of a system prompt still breaks the cache for the chat history that follows it. The rebuilt rule reports a changing value only when the chat history follows it in the request, or about 1,000 tokens (4,000 characters) of fixed text do. A value that changes per user or conversation (a user or session ID, data looked up by the user's ID) is reported only before shared fixed text of that size.
+
+It was built from 1,036 GitHub files (988 repos) found by 12 code searches for times, dates and IDs in system prompts. Claude agents judged 110 of their system prompts against the CL002 section of `benchmark/GUIDELINES.md`, which was rewritten for the new rule (two kinds of changing value, and the cases that are not a problem: date-only values, prompts built once, nothing cacheable after the value, short one-off questions).
+
+**Blind check.** A second GitHub search with different queries, skipping every repo seen before, gave 868 files from 839 repos (10 queries; 2 more failed on GitHub's side) with 1,040 system prompts, 126 of them containing a changing value. The rebuilt CL002 reported 12 lines. Those, mixed with 40 random silent prompts that contain a changing value, were judged without telling the judges which ones CostLint had reported:
+
+| | Count |
+|---|---|
+| correct | 7 |
+| false alarm | 4 |
+| unsure | 1 |
+| missed (in the 40 silent) | 2 |
+
+That is 64% of decided findings. I read each false alarm and miss in the code:
+- two copies of one app put the user's saved data, read by the user's ID, in the prompt; it was taken for a value that changes on every request;
+- a time note was added *after* the history (`[system] + history + [time_note]`), where it breaks nothing;
+- an app keeps its history in a LangGraph checkpointer, so a system message built in a loop over the new messages looked like it came before the history (not fixed: telling the two apart needs code from other files);
+- missed: an agent given a `session_manager=` that sends the earlier turns, with the time passed to a template from another file as a keyword argument;
+- missed: app state (the step of a sign-up flow) before the history; not a time or ID, so it is out of scope.
+
+After the fixes, on the same files: 12 correct, 1 false alarm, 1 unsure. These after-fix numbers are not blind. One fix (history read from a file into a variable named `messages`) also brought back a correct finding that the old code had caught only because the word "chat" appeared in a nearby name.
+
+**Frozen test repos.** The new CL002 reports 7 lines there, all judged correct: a time before the chat history in gpt-researcher, SuperAGI and four langchain-academy agents, and a `uuid4()` request header before a long fixed prompt and the history in ai-agent-book (a deliberate "naive" baseline in a chapter about costs). The old CL002 reported 2 lines, in pipecat's Ultravox examples: a time taken once per conversation before about 3,300 characters (~800 tokens) of shared text, under the caching minimum. They were labelled correct in round 5 under the old rule; under the new guideline both are false alarms, and the answer key now says so.
+
+**Known false alarms left** (in the answer key): three apps put something else that changes on every request (retrieved memory, a per-turn summary, the model's last thought) *before* the time, so moving the time alone saves nothing; and the checkpointer case above.
+
+All verdicts were made by Claude, not by people. CL002 stays *medium* confidence: 64% on a blind sample of 11 decided findings is not enough for *high*.
 
 ## 0.6.0: blind round 9 (2026-12-09)
 

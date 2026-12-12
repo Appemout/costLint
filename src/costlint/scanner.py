@@ -16,9 +16,8 @@ from pathlib import Path
 
 from .models import Finding
 
-# Prompt caches key on the leading part of the prompt; dynamic content after this many
-# characters is assumed not to break the cacheable prefix (CL002).
-PREFIX_WINDOW = 250
+# Providers cache only a prompt start of about 1,024 tokens or more; about 4 characters a token.
+MIN_CACHE_CHARS = 4000
 
 SKIP_DIRS = {
     ".venv", "venv", "env", "__pycache__", ".git", "node_modules", "tests", "test",
@@ -228,9 +227,19 @@ _TIME_OF_DAY_FIELDS = re.compile(r"%-?[HIMSfXcTprsRk]")
 _SAMPLE_DATE = _datetime(2026, 9, 30, 12, 0, 0)
 DYNAMIC_CALL_TOKENS = {
     "now", "utcnow", "time", "uuid", "random", "randint", "choice", "urandom",
-    "token", "perf", "monotonic",
+    "token", "perf", "monotonic", "realtime",
 }
 SYSTEM_KWARGS = {"system", "system_instruction", "system_prompt", "instructions"}
+# Values that change per user or per conversation (not per request): a cache still works inside
+# one conversation, so they matter only before fixed text that all users share.
+PER_USER_NAME_HINTS = [{"user", "id"}, {"session", "id"}, {"conversation", "id"}, {"thread", "id"},
+                       {"chat", "id"}, {"employee", "id"}, {"customer", "id"}]
+# Arguments that carry the conversation sent after the system prompt.
+MESSAGE_KWARGS = {"messages", "input", "contents", "history", "chat_history"}
+# Agent(system_prompt=..., memory=...): a memory object sends the earlier turns after the prompt.
+MEMORY_KWARGS = {"memory", "chat_memory", "session_manager"}
+# Names that hold chat history.
+HISTORY_TOKENS = {"history", "messages", "msgs", "conversation", "chat", "memory", "turns", "log", "dialog"}
 
 # --- Flagship models (CL004) -----------------------------------------------------------
 
@@ -427,6 +436,33 @@ def _printable(text: str) -> str:
     if text.isprintable():
         return text
     return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in text)
+
+
+def _small_slice(node: ast.AST, limit: int = 10) -> bool:
+    """x[:5], x[-3:], x[2:6]: a slice with small constant bounds keeps only a few items."""
+    if not (isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice)):
+        return False
+    sl = node.slice
+    if sl.step is not None or (sl.lower is None and sl.upper is None):
+        return False
+
+    def const(b):
+        sign = 1
+        if isinstance(b, ast.UnaryOp) and isinstance(b.op, ast.USub):
+            b, sign = b.operand, -1
+        return sign * b.value if isinstance(b, ast.Constant) and type(b.value) is int else None
+
+    lo = 0 if sl.lower is None else const(sl.lower)
+    hi = None if sl.upper is None else const(sl.upper)
+    if lo is None or (sl.upper is not None and hi is None):
+        return False
+    if hi is None:  # x[-3:] keeps 3; x[1:] keeps nearly all
+        return lo < 0 and -lo <= limit
+    if lo >= 0 and hi > 0:  # x[:5], x[2:6]
+        return hi - lo <= limit
+    if lo < 0 and hi < 0:  # x[-4:-1]
+        return hi - lo <= limit
+    return False
 
 
 def _approx_tokens(chars: int) -> str:
@@ -889,24 +925,15 @@ class _CostLeakScanner(ast.NodeVisitor):
         # String constants assigned in the function being visited (model = "gpt-5.5").
         self._local_strings: dict[str, str] = {}
         self._local_exprs: dict[str, ast.expr] = {}  # name -> value, for names assigned once
+        self._current_func_node: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+        self._parents: dict[int, ast.AST] = {
+            id(child): parent for parent in nodes for child in ast.iter_child_nodes(parent)
+        }
         self._splat_dicts: dict[str, ast.Dict] = {}  # see _visit_function
         self._resolving: set[str] = set()
-        # Message dicts that visibly don't start the prompt: appended to a list, inserted at a
-        # later index, a later element of a list literal, or returned by a helper to be placed
-        # by its caller.
+        self._per_user_names_fixed = False  # see _is_per_user_value
+        # System prompts built once per conversation (only when missing), not per request.
         self._built_once = _built_once_nodes(nodes)
-        self._late_messages: set[int] = set()
-        for n in nodes:
-            if isinstance(n, ast.List):
-                self._late_messages.update(id(e) for e in n.elts[1:] if isinstance(e, ast.Dict))
-            elif isinstance(n, ast.Return) and isinstance(n.value, ast.Dict):
-                self._late_messages.add(id(n.value))
-            elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.args:
-                if n.func.attr == "append" and isinstance(n.args[0], ast.Dict):
-                    self._late_messages.add(id(n.args[0]))
-                elif (n.func.attr == "insert" and len(n.args) == 2 and isinstance(n.args[1], ast.Dict)
-                      and not (isinstance(n.args[0], ast.Constant) and n.args[0].value == 0)):
-                    self._late_messages.add(id(n.args[1]))
 
         # Module-level string constants, used to resolve model names and prompt lengths.
         self.variable_values: dict[str, str] = {}
@@ -1094,7 +1121,9 @@ class _CostLeakScanner(ast.NodeVisitor):
 
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         old_func, old_strings = self.current_function, self._local_strings
+        old_func_node = self._current_func_node
         self.current_function = node.name
+        self._current_func_node = node
         self._local_strings = {
             target.id: n.value.value
             for n in _walk_shallow(node)
@@ -1126,6 +1155,7 @@ class _CostLeakScanner(ast.NodeVisitor):
         self.generic_visit(node)
         self.current_function, self._local_strings = old_func, old_strings
         self._local_exprs, self._splat_dicts = old_exprs, old_dicts
+        self._current_func_node = old_func_node
 
     def _model_fact(self, node: ast.Call) -> str:
         """The model a call uses, as far as this file shows it, including a model= key in a
@@ -1164,11 +1194,12 @@ class _CostLeakScanner(ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:
         for keyword in node.keywords:
             if keyword.arg in SYSTEM_KWARGS:
-                self._check_prompt_prefix(
-                    keyword.value, node,
-                    f"System prompt ({keyword.arg}= argument) has dynamic content in its first "
-                    f"{PREFIX_WINDOW} characters, so the prompt cache prefix changes on every call.",
-                )
+                self._check_prompt_prefix(keyword.value, node, f"{keyword.arg}= argument")
+        if _full_name(node.func).rsplit(".", 1)[-1] == "SystemMessage":
+            content = node.args[0] if node.args else next(
+                (k.value for k in node.keywords if k.arg == "content"), None)
+            if content is not None:
+                self._check_prompt_prefix(content, node, "SystemMessage")
 
         if self._is_llm_completion_call(node) and not self._has_max_tokens_kwarg(node) \
                 and not self._capped_by_model_config(node) and not self._limit_may_come_from_elsewhere(node):
@@ -1292,6 +1323,12 @@ class _CostLeakScanner(ast.NodeVisitor):
                 self._check_system_assignment(target.id, node.value, node)
         self.generic_visit(node)
 
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        if isinstance(node.target, ast.Name) and isinstance(node.op, ast.Add) \
+                and _tokens(node.target.id) & {"system", "instructions"}:
+            self._check_prompt_prefix(node.value, node, "system prompt", var=node.target.id)
+        self.generic_visit(node)
+
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if isinstance(node.target, ast.Name) and node.value is not None:
             self._check_system_assignment(node.target.id, node.value, node)
@@ -1305,13 +1342,8 @@ class _CostLeakScanner(ast.NodeVisitor):
         role = entries.get("role")
         content = entries.get("content")
         # A system message appended later or returned by a helper may come after the cached part.
-        if (isinstance(role, ast.Constant) and role.value in ("system", "developer") and content is not None
-                and id(node) not in self._late_messages):
-            self._check_prompt_prefix(
-                content, node,
-                f"System message has dynamic content in its first {PREFIX_WINDOW} characters, "
-                "so the prompt cache prefix changes on every call.",
-            )
+        if isinstance(role, ast.Constant) and role.value in ("system", "developer") and content is not None:
+            self._check_prompt_prefix(content, node, f"{role.value} message")
         self.generic_visit(node)
 
     def visit_Constant(self, node: ast.Constant) -> None:
@@ -1930,7 +1962,8 @@ class _CostLeakScanner(ast.NodeVisitor):
                 return True
             if func.attr in ALWAYS_LLM_METHODS:
                 return True
-            if isinstance(func.value, ast.Name) and func.value.id in ("self", "cls")                     and func.attr in self.local_llm_functions:
+            if isinstance(func.value, ast.Name) and func.value.id in ("self", "cls") \
+                and func.attr in self.local_llm_functions:
                 return True
             if func.attr.lower() in GENERIC_LLM_METHODS:
                 chain_tokens = _tokens(full.rsplit(".", 1)[0]) if "." in full else set()
@@ -1962,131 +1995,198 @@ class _CostLeakScanner(ast.NodeVisitor):
         # Only string-building values are prompts; `system_tokens = count(...)` is not.
         is_text = isinstance(value, (ast.JoinedStr, ast.BinOp, ast.List, ast.Constant)) or (
             isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
-            and value.func.attr in ("format", "join")
+            and value.func.attr in ("format", "join", "replace")
         )
         if is_text:
-            self._check_prompt_prefix(
-                value, node,
-                f"System prompt has dynamic content in its first {PREFIX_WINDOW} characters, "
-                "invalidating the prompt cache prefix on every call.",
-            )
+            self._check_prompt_prefix(value, node, "system prompt", var=name)
 
-    def _check_prompt_prefix(self, value: ast.expr, node: ast.AST, explanation: str) -> None:
-        if self.current_function is None:
+    def _check_prompt_prefix(self, value: ast.expr, node: ast.AST, where: str, var: str | None = None) -> None:
+        """CL002: a changing value in a system prompt, followed by content the provider could
+        have cached (fixed text of cache size, or the chat history)."""
+        if self.current_function is None or self._current_func_node is None:
             # Module/class-level code runs once at import, so even datetime.now() or uuid4()
             # there gives every request the same prompt; only per-call construction breaks caching.
             return
-        if id(node) in self._built_once:
-            return  # built once per conversation, then reused: the time in it doesn't change
-        found = self._dynamic_offset(value)
-        if found is not None and found[0] < PREFIX_WINDOW:
-            offset, dynamic = found
-            facts = {
-                "Changing value": _short(dynamic, 60),
-                "Position in prompt": f"character {offset}",
-            }
-            static_chars = self._static_len(value)
-            if static_chars:
-                facts["Fixed text in prompt (visible in this file)"] = _approx_tokens(static_chars)
-            self._add(
-                "CL002", "Broken Prompt Cache Prefix", "high", node,
-                explanation=explanation,
-                fix="Move dynamic content (times, IDs) to the end of the prompt or into the user message; keep the prefix static.",
-                facts=facts,
+        if isinstance(value, ast.Name) and _tokens(value.id) & {"system", "instructions"} \
+                and value.id in self._local_exprs:
+            return  # checked where that variable is built
+        splits = self._split_pieces(value)
+        if not splits:
+            return
+        if var is None and not any(x is splits[0][0] for x in ast.walk(value)) and any(
+            isinstance(x, ast.Name) and _tokens(x.id) & {"system", "instructions"} and x.id in self._local_exprs
+            for x in ast.walk(value)
+        ):
+            return  # the value comes from a system-prompt variable: reported where it is built
+        appended = self._text_appended_later(node, var)
+        follows = None
+        for dynamic, fixed_after, pasted_history in splits:
+            fixed_after += appended
+            per_user = id(node) in self._built_once or self._is_per_user_value(dynamic)
+            history = False
+            if not per_user:
+                if follows is None:
+                    follows = self._history_follows(node, var)
+                history = pasted_history or follows
+            if fixed_after >= MIN_CACHE_CHARS or history:
+                break  # the first changing value with cacheable content after it
+        else:
+            return  # nothing cacheable after any of them: a short prompt for one question was never cached
+        after = []
+        if history:
+            after.append("the chat history")
+        if fixed_after >= MIN_CACHE_CHARS or (fixed_after and history):
+            after.append(f"{_approx_tokens(fixed_after)} of fixed text")
+        cached = " and ".join(after)
+        verb = "come" if len(after) > 1 else "comes"
+        if per_user:
+            changes = "per user or conversation"
+            explanation = (
+                f"The {where} has a value that differs for each user or conversation, and "
+                f"{cached} that every user shares comes after it. Providers cache only an identical "
+                "prompt start, so the shared text can't be reused across users: each conversation "
+                "pays full price for it."
             )
+        else:
+            changes = "on every request"
+            explanation = (
+                f"The {where} has a value that changes on every request, and {cached} {verb} after it. "
+                "Providers cache only an identical prompt start, so everything after the changing "
+                "value is billed at the full input price on every call instead of the cached price."
+            )
+        self._add(
+            "CL002", "Broken Prompt Cache Prefix", "high", node,
+            explanation=explanation,
+            fix="Move the changing value to the end: after the fixed text and the history, "
+                "for example into the newest user message.",
+            facts={
+                "Changing value": _short(dynamic, 60),
+                "Changes": changes,
+                "Cacheable content after it": cached,
+            },
+        )
 
-    def _first_dynamic(self, nodes: list[ast.expr]) -> ast.expr | None:
-        return next((n for n in nodes if self._is_dynamic_expr(n)), None)
+    # ------------------------------------------------------------ CL002: pieces of a prompt
 
-    def _dynamic_offset(self, node: ast.expr) -> tuple[int, ast.expr] | None:
-        """(character offset, expression) of the first dynamic content in a string
-        expression, or None. None also when the text before it isn't visible in this file
-        (a template or prompt from elsewhere): its position can't be known, so no claim is made."""
+    def _split_pieces(self, node: ast.expr) -> list[tuple[ast.expr, int, bool]]:
+        """For each changing value, in order: (value, fixed characters after it, chat history
+        pasted in after it)."""
+        pieces = self._prompt_pieces(node, depth=0)
+        out = []
+        for i, (kind, item) in enumerate(pieces):
+            if kind == "dyn":
+                after = sum(len(t) for k, t in pieces[i + 1:] if k == "text")
+                history = any(
+                    k == "val" and isinstance(t, (ast.Name, ast.Attribute, ast.Subscript, ast.Call))
+                    and self._names_history(t) for k, t in pieces[i + 1:]
+                )
+                out.append((item, after, history))
+        return out
+
+    def _names_history(self, node: ast.AST) -> bool:
+        """`history`, `chat_history`, st.session_state.messages, state["messages"]."""
+        for x in ast.walk(node):
+            if isinstance(x, (ast.Name, ast.Attribute)) and _tokens(_full_name(x).rsplit(".", 1)[-1]) & HISTORY_TOKENS:
+                return True
+            if isinstance(x, ast.Subscript) and isinstance(x.slice, ast.Constant) and isinstance(x.slice.value, str) \
+                    and _tokens(x.slice.value) & HISTORY_TOKENS:
+                return True
+        return False
+
+    def _prompt_pieces(self, node: ast.expr | None, depth: int) -> list[tuple[str, object]]:
+        """The prompt as ordered pieces: ("text", str) fixed text, ("dyn", expr) a changing
+        value, ("val", expr) a value of unknown length that doesn't change."""
+        if node is None or depth > 6:
+            return [("val", node)]
         if isinstance(node, ast.Constant):
-            return None
+            return [("text", str(node.value))] if isinstance(node.value, str) else [("val", node)]
         if isinstance(node, ast.JoinedStr):
-            return self._parts_offset(node.values, 0)
+            out: list[tuple[str, object]] = []
+            for part in node.values:
+                if isinstance(part, ast.Constant):
+                    out.append(("text", str(part.value)))
+                elif isinstance(part, ast.FormattedValue):
+                    if self._formatted_is_dynamic(part) or self._per_user_key(part.value):
+                        out.append(("dyn", part.value))
+                    elif isinstance(part.value, ast.Name):
+                        out.extend(self._prompt_pieces(part.value, depth + 1))
+                    else:
+                        out.append(("val", part.value))
+            return out
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            left = self._dynamic_offset(node.left)
-            if left is not None:
-                return left
-            right = self._dynamic_offset(node.right)
-            left_len = self._known_len(node.left)
-            return None if right is None or left_len is None else (left_len + right[0], right[1])
+            return self._prompt_pieces(node.left, depth) + self._prompt_pieces(node.right, depth)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
-            if not self._is_dynamic_expr(node.right):
-                return None
             text = self._visible_text(node.left)
-            if text is None:
-                return None
+            if text is None or not self._is_dynamic_expr(node.right):
+                return [("val", node)]
             parts = node.right.elts if isinstance(node.right, ast.Tuple) else [node.right]
-            return max(text.find("%"), 0), self._first_dynamic(parts) or node.right
+            pos = max(text.find("%"), 0)
+            return [("text", text[:pos]), ("dyn", self._first_dynamic(parts) or node.right), ("text", text[pos + 2:])]
         if isinstance(node, (ast.List, ast.Tuple)):
-            return self._parts_offset(node.elts, 1)  # lines of a prompt, joined later
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr == "format":
-                return self._format_dynamic_offset(node)
-            if node.func.attr == "join":
-                sep = self._visible_text(node.func.value)
-                if sep is not None and len(node.args) == 1 and isinstance(node.args[0], (ast.List, ast.Tuple)):
-                    return self._parts_offset(node.args[0].elts, len(sep))
-                return None
+            return [p for e in node.elts for p in self._prompt_pieces(e, depth + 1)]
         if isinstance(node, ast.IfExp):
-            # a if cond else b: the prompt is one branch or the other, so judge each branch
-            # on its own (a call in a branch gets the same rules as a call on its own).
-            return self._dynamic_offset(node.body) or self._dynamic_offset(node.orelse)
+            body = self._prompt_pieces(node.body, depth + 1)
+            return body if any(k == "dyn" for k, _ in body) else self._prompt_pieces(node.orelse, depth + 1)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            attr = node.func.attr
+            if attr == "join" and len(node.args) == 1:
+                return self._prompt_pieces(node.args[0], depth + 1)
+            if attr == "format":
+                return self._format_pieces(node, depth)
+            if attr == "replace" and len(node.args) == 2:
+                return self._replace_pieces(node, depth)
+            if attr in ("strip", "lstrip", "rstrip", "dedent"):
+                return self._prompt_pieces(node.func.value, depth + 1)
+        if isinstance(node, ast.Call) and _full_name(node.func) in ("dedent", "textwrap.dedent", "str") \
+                and len(node.args) == 1 and not self._call_itself_dynamic(node):
+            return self._prompt_pieces(node.args[0], depth + 1)
         if isinstance(node, ast.Name):
-            # A prompt held in a variable is checked where that variable is built.
-            return (0, node) if self._name_is_dynamic(node.id) else None
+            text = self._visible_text(node)
+            if text is not None:
+                return [("text", text)]
+            value = self._local_exprs.get(node.id)
+            if value is not None and node.id not in self._resolving:
+                if self._is_day_value(value):
+                    return [("val", node)]
+                self._resolving.add(node.id)
+                try:
+                    if isinstance(value, ast.Call) and not self._call_itself_dynamic(value) \
+                            and not isinstance(value.func, ast.Attribute):
+                        return [("val", node)]  # result = build(now): doesn't itself change
+                    return self._prompt_pieces(value, depth + 1)
+                finally:
+                    self._resolving.discard(node.id)
+            return [("dyn", node)] if self._name_is_dynamic(node.id) else [("val", node)]
         if isinstance(node, ast.Call):
-            if _full_name(node.func).rsplit(".", 1)[-1][:1].isupper():
-                return None  # SystemPromptPart(text, timestamp=...): an object, not a prompt string
-            if not self._call_itself_dynamic(node):
-                return None  # build_prompt(now): the call's result, not visibly starting with `now`
-        return (0, node) if self._is_dynamic_expr(node) else None
+            last = _full_name(node.func).rsplit(".", 1)[-1]
+            if last[:1].isupper() and last not in self._defined_functions:
+                return [("val", node)]  # SystemPromptPart(text, timestamp=...): an object
+            if self._per_user_key(node):
+                return [("dyn", node)]  # employee_data.get("id")
+            return [("dyn", node)] if self._call_itself_dynamic(node) else [("val", node)]
+        if isinstance(node, ast.Subscript) and self._per_user_key(node):
+            return [("dyn", node)]  # user["id"]
+        return [("dyn", node)] if self._is_dynamic_expr(node) else [("val", node)]
 
-    def _parts_offset(self, parts: list[ast.expr], separator: int) -> tuple[int, ast.expr] | None:
-        """First dynamic part of a sequence of string pieces, or None when a piece before it
-        has a length this file doesn't show."""
-        offset: int | None = 0
-        for i, part in enumerate(parts):
-            if offset is not None and i and separator:
-                offset += separator
-            if isinstance(part, ast.FormattedValue):
-                if self._formatted_is_dynamic(part):
-                    return None if offset is None else (offset, part.value)
-                length = self._known_len(part.value)
-            elif isinstance(part, ast.Constant):
-                length = len(str(part.value))
-            else:
-                found = self._dynamic_offset(part)
-                if found is not None:
-                    return None if offset is None else (offset + found[0], found[1])
-                length = self._known_len(part)
-            offset = None if offset is None or length is None else offset + length
-        return None
-
-    def _format_dynamic_offset(self, node: ast.Call) -> tuple[int, ast.expr] | None:
-        """Offset and argument of the first str.format() field that receives a dynamic argument.
-        The template must be visible: a literal or a string constant defined in this file."""
-        args = [*node.args, *(k.value for k in node.keywords)]
-        if self._first_dynamic(args) is None:
-            return None
+    def _format_pieces(self, node: ast.Call, depth: int) -> list[tuple[str, object]]:
         text = self._visible_text(node.func.value)
         if text is None or any(k.arg is None for k in node.keywords):
-            return None
+            # template from elsewhere: where the value sits in it is unknown, but it is in the prompt
+            dynamic = [v for v in [*node.args, *(k.value for k in node.keywords)] if self._is_dynamic_expr(v)]
+            dynamic.sort(key=lambda v: not self._call_or_name_per_request(v))
+            return [("dyn", dynamic[0])] if dynamic else [("val", node)]
         try:
             parsed = list(string.Formatter().parse(text))
         except ValueError:
-            return None
+            return [("val", node)]
         keywords = {k.arg: k.value for k in node.keywords}
-        offset: int | None = 0
+        out: list[tuple[str, object]] = []
         auto = 0
-        for literal, field, _, _ in parsed:
-            offset = None if offset is None else offset + len(literal)
-            if field is None:
+        for literal, field_name, _, _ in parsed:
+            out.append(("text", literal))
+            if field_name is None:
                 continue
-            name = re.split(r"[.\[]", field, maxsplit=1)[0]
+            name = re.split(r"[.\[]", field_name, maxsplit=1)[0]
             if name == "":
                 arg = node.args[auto] if auto < len(node.args) else None
                 auto += 1
@@ -2094,11 +2194,281 @@ class _CostLeakScanner(ast.NodeVisitor):
                 arg = node.args[int(name)] if int(name) < len(node.args) else None
             else:
                 arg = keywords.get(name)
-            if arg is not None and self._is_dynamic_expr(arg):
-                return None if offset is None else (offset, arg)
-            length = self._known_len(arg) if arg is not None else None
-            offset = None if offset is None or length is None else offset + length
-        return None
+            if arg is not None:
+                out.extend(self._prompt_pieces(arg, depth + 1))
+        return out
+
+    def _replace_pieces(self, node: ast.Call, depth: int) -> list[tuple[str, object]]:
+        """TEMPLATE.replace("{{TIME}}", now): split the template's text at the placeholder."""
+        old, new = node.args
+        base = self._prompt_pieces(node.func.value, depth + 1)
+        if not (isinstance(old, ast.Constant) and isinstance(old.value, str) and old.value):
+            return base
+        replacement = self._prompt_pieces(new, depth + 1)
+        if not any(k == "text" and old.value in t for k, t in base):
+            return base + replacement  # template from elsewhere: position unknown, nothing visible after
+        out: list[tuple[str, object]] = []
+        for kind, item in base:
+            if kind == "text" and old.value in item:
+                chunks = item.split(old.value)
+                for i, chunk in enumerate(chunks):
+                    if i:
+                        out.extend(replacement)
+                    out.append(("text", chunk))
+            else:
+                out.append((kind, item))
+        return out
+
+    # ------------------------------------------------------------ CL002: what comes after it
+
+    @staticmethod
+    def _per_user_key(node: ast.expr) -> bool:
+        """user["id"], employee_data.get("id"), session.get("session_id")."""
+        if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant):
+            owner, key = node.value, node.slice.value
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get" \
+                and node.args and isinstance(node.args[0], ast.Constant):
+            owner, key = node.func.value, node.args[0].value
+        else:
+            return False
+        if not isinstance(key, str):
+            return False
+        toks = _tokens(key) | _tokens(_full_name(owner).rsplit(".", 1)[-1])
+        return "id" in _tokens(key) and any(h <= toks for h in PER_USER_NAME_HINTS)
+
+    def _call_or_name_per_request(self, node: ast.expr) -> bool:
+        """Prefer reporting a value that changes on every request over a per-user one."""
+        return not self._is_per_user_value(node)
+
+    def _dynamic_name(self, name: str) -> bool:
+        if self._per_user_names_fixed and any(h <= _tokens(name) for h in PER_USER_NAME_HINTS):
+            return False
+        return self._name_is_dynamic(name)
+
+    def _is_per_user_value(self, node: ast.expr) -> bool:
+        if self._per_user_key(node):
+            return True
+        target = node.value if isinstance(node, ast.FormattedValue) else node
+        # json.dumps(profile), where profile = db.document(req.user_id).get(): it changes only
+        # because of the user's ID, so it is the same on every request of that user.
+        self._per_user_names_fixed = True
+        try:
+            if not self._is_dynamic_expr(target):
+                return True
+        finally:
+            self._per_user_names_fixed = False
+        if isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant) \
+                and isinstance(target.slice.value, str):
+            name = target.slice.value
+        elif isinstance(target, (ast.Name, ast.Attribute)):
+            name = _full_name(target).rsplit(".", 1)[-1]
+        else:
+            return False
+        toks = _tokens(name)
+        return any(h <= toks for h in PER_USER_NAME_HINTS)
+
+    def _text_appended_later(self, node: ast.AST, var: str | None) -> int:
+        """Fixed text added to the prompt variable after this statement (`system += "..."`)."""
+        if var is None or self._current_func_node is None:
+            return 0
+        total = 0
+        for n in ast.walk(self._current_func_node):
+            if isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) and n.target.id == var \
+                    and n.lineno > getattr(node, "lineno", 0):
+                total += sum(len(t) for k, t in self._prompt_pieces(n.value, 0) if k == "text")
+        return total
+
+    def _history_follows(self, node: ast.AST, var: str | None) -> bool:
+        """True if chat history is sent after this system prompt."""
+        if isinstance(node, ast.Dict) or (isinstance(node, ast.Call) and not var and not any(
+                k.arg in SYSTEM_KWARGS for k in node.keywords)):
+            return self._message_followed_by_history(node)
+        if isinstance(node, ast.Call):
+            return self._call_sends_history(node)
+        if var is None or self._current_func_node is None:
+            return False
+        line = getattr(node, "lineno", 0)
+        for n in ast.walk(self._current_func_node):
+            # system_content += query, in a loop over the saved conversation
+            if isinstance(n, (ast.For, ast.AsyncFor, ast.While)) and n.lineno > line and any(
+                isinstance(x, ast.AugAssign) and isinstance(x.target, ast.Name) and x.target.id == var
+                for x in ast.walk(n)
+            ):
+                return True
+            if isinstance(n, ast.Name) and n.id == var and isinstance(n.ctx, ast.Load) and n.lineno >= line:
+                if self._use_reaches_history(n, var):
+                    return True
+        return False
+
+    def _use_reaches_history(self, name_node: ast.Name, var: str) -> bool:
+        """Where the prompt variable is used: in a system message, a system= argument, or a
+        bigger string assigned to another name."""
+        child: ast.AST = name_node
+        for _ in range(8):
+            parent = self._parents.get(id(child))
+            if parent is None:
+                return False
+            if isinstance(parent, ast.Dict):
+                roles = [v for k, v in zip(parent.keys, parent.values)
+                         if isinstance(k, ast.Constant) and k.value == "role"]
+                if roles and not (isinstance(roles[0], ast.Constant) and roles[0].value in ("system", "developer")):
+                    return False  # pasted into a user message: it comes after the history
+                return self._message_followed_by_history(parent)
+            if isinstance(parent, ast.keyword) and parent.arg in SYSTEM_KWARGS:
+                call = self._parents.get(id(parent))
+                return isinstance(call, ast.Call) and self._call_sends_history(call)
+            if isinstance(parent, ast.Call) and _full_name(parent.func).rsplit(".", 1)[-1] == "SystemMessage":
+                return self._message_followed_by_history(parent)
+            if isinstance(parent, ast.Assign):
+                targets = [t.id for t in parent.targets if isinstance(t, ast.Name) and t.id != var]
+                return any(self._history_follows(parent, t) for t in targets)
+            if isinstance(parent, (ast.stmt, ast.Lambda)):
+                return False
+            child = parent
+        return False
+
+    def _call_sends_history(self, call: ast.Call) -> bool:
+        values = [k.value for k in call.keywords if k.arg in MESSAGE_KWARGS]
+        if any(self._is_history_value(v) for v in values):
+            return True
+        if any(k.arg in MEMORY_KWARGS and not (isinstance(k.value, ast.Constant) and k.value.value is None)
+               for k in call.keywords):
+            return True
+        parent = self._parents.get(id(call))
+        if isinstance(parent, ast.keyword):  # generate_content(contents=..., config=Config(system_instruction=...))
+            outer = self._parents.get(id(parent))
+            return isinstance(outer, ast.Call) and self._call_sends_history(outer)
+        return False
+
+    def _message_followed_by_history(self, message: ast.AST, depth: int = 0) -> bool:
+        """A system message in a request: history comes after it if later list elements carry
+        history, the list is joined with more messages, or it goes into an existing list."""
+        parent = self._parents.get(id(message))
+        if isinstance(parent, ast.Assign) and len(parent.targets) == 1 \
+                and isinstance(parent.targets[0], ast.Name) and depth < 3 and self._current_func_node:
+            # system_msg = {...}; messages = [system_msg, *history]
+            name = parent.targets[0].id
+            return any(
+                isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load)
+                and n.lineno >= parent.lineno and self._message_followed_by_history(n, depth + 1)
+                for n in ast.walk(self._current_func_node))
+        if isinstance(parent, (ast.List, ast.Tuple)):
+            later = parent.elts[parent.elts.index(message) + 1:] if message in parent.elts else []
+            if any(self._is_history_element(e) for e in later):
+                return True
+            return self._list_gets_history(parent)
+        if isinstance(parent, ast.Assign) and any(isinstance(t, ast.Subscript) for t in parent.targets):
+            return True  # session["msg"][1] = {...}: replaces a message in a stored conversation
+        if isinstance(parent, ast.Call) and isinstance(parent.func, ast.Attribute) \
+                and parent.func.attr in ("append", "insert"):
+            owner = parent.func.value
+            if parent.func.attr == "insert" and self._is_history_value(owner):
+                return True  # history.insert(0, system): before the earlier turns
+            return self._name_gets_history(owner, parent.lineno)  # append: only turns added later
+        return False
+
+    def _list_gets_history(self, lst: ast.AST) -> bool:
+        parent = self._parents.get(id(lst))
+        node = lst
+        while isinstance(parent, ast.BinOp) and isinstance(parent.op, ast.Add):
+            # [system] + history: history after it; history + [note]: before it, so no
+            if parent.left is node and self._is_history_value(parent.right):
+                return True
+            node, parent = parent, self._parents.get(id(parent))
+        if node is not lst:
+            return isinstance(parent, ast.Assign) and parent.value is node and node.left is lst \
+                and any(self._name_gets_history(t, parent.lineno) for t in parent.targets)
+        if isinstance(parent, ast.Assign):
+            return any(self._name_gets_history(t, parent.lineno) for t in parent.targets)
+        if isinstance(parent, ast.keyword) and parent.arg in MESSAGE_KWARGS:
+            return False
+        return False
+
+    def _name_gets_history(self, target: ast.AST, line: int) -> bool:
+        """`messages = [system]` ... `messages.extend(history)` / `messages += history`."""
+        name = _full_name(target)
+        if not name or self._current_func_node is None:
+            return False
+        for n in ast.walk(self._current_func_node):
+            if getattr(n, "lineno", 0) < line:
+                continue
+            if isinstance(n, ast.AugAssign) and _full_name(n.target) == name and self._is_history_value(n.value):
+                return True
+            if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add) and _full_name(n.left) == name \
+                and self._is_history_value(n.right):
+                return True  # messages=system_chat + messages
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and _full_name(n.func.value) == name:
+                if n.func.attr == "extend" and n.args:
+                    return True
+                if n.func.attr == "append" and n.args and (
+                        self._is_history_element(n.args[0]) or self._inside_history_loop(n)):
+                    return True
+        return False
+
+    def _inside_history_loop(self, node: ast.AST) -> bool:
+        """Inside `for msg in history:` (copying earlier turns), not an agent's own while loop."""
+        child = node
+        for _ in range(12):
+            parent = self._parents.get(id(child))
+            if parent is None or isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                return False
+            if isinstance(parent, (ast.For, ast.AsyncFor)) and self._is_history_value(parent.iter):
+                return True
+            child = parent
+        return False
+
+    def _is_history_value(self, node: ast.AST) -> bool:
+        """A messages value that carries earlier turns: a list variable from elsewhere, a
+        comprehension over one, or a list literal with such elements. In text, a few items cut
+        from it (f"{history[:5]}") are a small note, not a conversation worth caching."""
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return any(self._is_history_element(e) for e in node.elts)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return self._is_history_value(node.left) or self._is_history_value(node.right)
+        if isinstance(node, (ast.ListComp, ast.GeneratorExp)):
+            return True
+        if isinstance(node, ast.JoinedStr):
+            return any(isinstance(p, ast.FormattedValue) and not _small_slice(p.value)
+                       and self._names_history(p.value) for p in node.values)
+        if isinstance(node, ast.Call):  # merge_contents(msgs), types.Content(parts=[Part(text=history)])
+            return any(self._is_history_value(a) for a in [*node.args, *(k.value for k in node.keywords)])
+        if isinstance(node, ast.Name):
+            local = self._local_exprs.get(node.id)
+            if local is not None and any(x is node for x in ast.walk(local)):
+                local = None  # messages = [system] + messages: the earlier value, from elsewhere
+            if isinstance(local, (ast.List, ast.Tuple)):
+                return any(self._is_history_element(e) for e in local.elts) or self._name_gets_history(node, local.lineno)
+            if local is not None and not isinstance(local, ast.Call):
+                return self._is_history_value(local)
+            # a parameter, or the result of a call (messages = load(f)): the name tells
+            return bool(_tokens(node.id) & HISTORY_TOKENS) or (local is not None and self._is_history_value(local))
+        if isinstance(node, (ast.Attribute, ast.Subscript)):
+            return bool(_tokens(_full_name(node)) & HISTORY_TOKENS) or isinstance(node, ast.Subscript)
+        return False
+
+    def _is_history_element(self, node: ast.AST) -> bool:
+        if isinstance(node, ast.Starred):
+            return True
+        if isinstance(node, ast.Call):
+            return self._is_history_value(node)  # types.Part(text=history)
+        if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript)):
+            return self._is_history_value(node)
+        if isinstance(node, ast.Dict):
+            # {"role": "user", "content": f"{state['messages']}"}: the conversation as text
+            for v in node.values:
+                for x in ast.walk(v):
+                    if isinstance(x, (ast.Name, ast.Attribute, ast.Subscript)) and isinstance(
+                            getattr(x, "ctx", None), ast.Load):
+                        if _small_slice(self._parents.get(id(x))):
+                            continue  # f"{history[-3:]}": a few recent turns as a note
+                        key = x.slice.value if isinstance(x, ast.Subscript) and isinstance(x.slice, ast.Constant) else None
+                        name = str(key) if isinstance(key, str) else _full_name(x).rsplit(".", 1)[-1]
+                        if _tokens(name) & {"history", "messages", "conversation"}:
+                            return True
+        return False
+
+    def _first_dynamic(self, nodes: list[ast.expr]) -> ast.expr | None:
+        return next((n for n in nodes if self._is_dynamic_expr(n)), None)
 
     def _visible_text(self, node: ast.expr) -> str | None:
         """The text of a string literal or of a string constant assigned in this file."""
@@ -2110,43 +2480,6 @@ class _CostLeakScanner(ast.NodeVisitor):
             return self.variable_values.get(node.id)
         return None
 
-    def _known_len(self, node: ast.expr) -> int | None:
-        """Length of a string expression when this file shows all of it, else None."""
-        if isinstance(node, ast.Constant):
-            return len(str(node.value))
-        if isinstance(node, ast.Name):
-            text = self._visible_text(node)
-            if text is not None:
-                return len(text)
-            value = self._local_exprs.get(node.id)
-            if value is None or node.id in self._resolving:
-                return None
-            self._resolving.add(node.id)
-            try:
-                return self._known_len(value)  # current_date = now.strftime("%Y-%m-%d")
-            finally:
-                self._resolving.discard(node.id)
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "strftime"
-                and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
-            # A formatted date has about the same length every day; measure it on a sample date.
-            try:
-                return len(_SAMPLE_DATE.strftime(node.args[0].value))
-            except ValueError:
-                return None
-        if isinstance(node, ast.JoinedStr):
-            total = 0
-            for part in node.values:
-                length = len(str(part.value)) if isinstance(part, ast.Constant) else (
-                    self._known_len(part.value) if isinstance(part, ast.FormattedValue) else None)
-                if length is None:
-                    return None
-                total += length
-            return total
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            left, right = self._known_len(node.left), self._known_len(node.right)
-            return None if left is None or right is None else left + right
-        return None
-
     def _call_itself_dynamic(self, node: ast.Call) -> bool:
         """now(), uuid4(), datetime.now().isoformat(): the call's own value changes. Unlike
         build_prompt(now), which only receives a changing argument."""
@@ -2156,6 +2489,11 @@ class _CostLeakScanner(ast.NodeVisitor):
             return True
         if _full_name(node.func) in ("str", "repr") and len(node.args) == 1:
             return self._is_dynamic_expr(node.args[0])  # str(uuid4())
+        if _full_name(node.func) in ("time.ctime", "time.asctime", "ctime", "asctime") and not node.args:
+            return True
+        if _full_name(node.func) in ("time.strftime", "strftime") and len(node.args) == 1 \
+                and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+            return bool(_TIME_OF_DAY_FIELDS.search(node.args[0].value))  # the current local time
         func_name = node.func.attr if isinstance(node.func, ast.Attribute) else _full_name(node.func)
         if _tokens(func_name) & DYNAMIC_CALL_TOKENS:
             return True
@@ -2169,22 +2507,6 @@ class _CostLeakScanner(ast.NodeVisitor):
             if "%" in text and not _TIME_OF_DAY_FIELDS.search(text):
                 return False
         return self._is_dynamic_expr(part.value)
-
-    def _static_len(self, node: ast.expr) -> int:
-        """Length of a static string expression when known (unknown counts as 0)."""
-        if isinstance(node, ast.Constant):
-            return len(str(node.value))
-        if isinstance(node, ast.Name):
-            return len(self.variable_values.get(node.id, ""))
-        if isinstance(node, ast.JoinedStr):
-            return sum(
-                len(str(p.value)) if isinstance(p, ast.Constant) else self._static_len(p.value)
-                for p in node.values
-                if isinstance(p, (ast.Constant, ast.FormattedValue))
-            )
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            return self._static_len(node.left) + self._static_len(node.right)
-        return 0
 
     @staticmethod
     def _name_is_dynamic(name: str) -> bool:
@@ -2236,16 +2558,18 @@ class _CostLeakScanner(ast.NodeVisitor):
                         return True
                 finally:
                     self._resolving.discard(node.id)
-            return self._name_is_dynamic(node.id)
+            return self._dynamic_name(node.id)
         if isinstance(node, ast.Attribute):
             if _base_name(node).isupper():
                 return False  # CONFIG.value
             if node.attr in ("year", "month", "day"):
                 return False  # now.year: changes once a day at most
-            return self._name_is_dynamic(node.attr) or self._is_dynamic_expr(node.value)
+            return self._dynamic_name(node.attr) or self._is_dynamic_expr(node.value)
         if isinstance(node, ast.Call):
             if self._is_date_granularity(node):
                 return False  # changes once a day: one cache miss per day, not per request
+            if _full_name(node.func) in ("time.strftime", "strftime", "time.ctime", "time.asctime"):
+                return self._call_itself_dynamic(node)  # time.strftime("%H:%M"): the clock
             if _full_name(node.func) in ("datetime.today", "datetime.datetime.today"):
                 return True  # a datetime, including the time of day
             func_name = node.func.attr if isinstance(node.func, ast.Attribute) else _full_name(node.func)
@@ -2256,7 +2580,7 @@ class _CostLeakScanner(ast.NodeVisitor):
             return any(self._is_dynamic_expr(a) for a in [*node.args, *(k.value for k in node.keywords)])
         if isinstance(node, ast.Subscript):
             key = node.slice
-            if isinstance(key, ast.Constant) and isinstance(key.value, str) and self._name_is_dynamic(key.value):
+            if isinstance(key, ast.Constant) and isinstance(key.value, str) and self._dynamic_name(key.value):
                 return True
             return self._is_dynamic_expr(node.value)
         if isinstance(node, ast.JoinedStr):

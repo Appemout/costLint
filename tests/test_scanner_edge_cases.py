@@ -1,5 +1,7 @@
 """Regression tests for scanner accuracy fixes (SCN-1 .. SCN-8, CLI-3)."""
 
+import re
+
 import pytest
 
 from costlint.scanner import iter_python_files, scan_source
@@ -16,7 +18,12 @@ def in_func(code: str) -> str:
     return "def handle(request):\n" + "".join("    " + line + "\n" for line in code.splitlines())
 
 
-def cl002(code: str):
+def cl002(code: str, history: bool = True):
+    """With history=True the prompt assigned on the last line is sent with the chat history
+    after it, so a changing value anywhere in it breaks the cache for that history."""
+    if history:
+        name = re.match(r"\s*(\w+)\s*=", code.splitlines()[-1]).group(1)
+        code += f"\nclient.chat(system={name}, messages=request.history)"
     wrapped = in_func(code)
     compile(wrapped, "<snippet>", "exec")  # a snippet that doesn't parse would pass vacuously
     return rules(wrapped, "CL002")
@@ -43,46 +50,56 @@ class TestCL002:
         code = 'SYSTEM_PROMPT = "Time {} - you are helpful".format(datetime.now())\n'
         assert len(cl002(code)) == 1
 
-    def test_dynamic_after_prefix_window_is_not_flagged(self):  # SCN-3
-        code = 'SYSTEM_PROMPT = f"""' + "x" * 400 + '{datetime.now()}"""\n'
-        assert cl002(code) == []
+    def test_time_at_the_end_with_nothing_after_is_not_flagged(self):
+        code = 'SYSTEM_PROMPT = f"""' + "x" * 400 + '{datetime.now()}"""'
+        assert cl002(code, history=False) == []  # the fixed start still caches
+        assert len(cl002(code)) == 1  # the chat history after it doesn't
 
-    def test_dynamic_inside_prefix_window_is_flagged(self):  # SCN-3
-        code = 'SYSTEM_PROMPT = f"""' + "x" * 100 + '{datetime.now()}"""\n'
-        assert len(cl002(code)) == 1
+    def test_long_fixed_text_after_the_time_is_flagged_without_history(self):
+        code = 'SYSTEM_PROMPT = f"""Now {datetime.now()}. ' + "x" * 4000 + '"""'
+        assert len(cl002(code, history=False)) == 1
+        short = 'SYSTEM_PROMPT = f"""Now {datetime.now()}. ' + "x" * 3000 + '"""'
+        assert cl002(short, history=False) == []  # under ~1,000 tokens: too short to cache
 
-    def test_long_static_constant_pushes_dynamic_past_window(self):  # SCN-3
-        prompt = 'SYSTEM_PROMPT = BASE + f"Now: {datetime.now()}"'
-        assert rules(f'BASE = "{"y" * 300}"\n' + in_func(prompt), "CL002") == []
-        assert len(rules('BASE = "short"\n' + in_func(prompt), "CL002")) == 1
+    def test_text_from_a_constant_before_the_time_does_not_hide_it(self):
+        prompt = 'SYSTEM_PROMPT = BASE + f"Now: {datetime.now()}"\nclient.chat(system=SYSTEM_PROMPT, messages=request.history)'
+        assert len(rules(f'BASE = "{"y" * 300}"\n' + in_func(prompt), "CL002")) == 1
 
     def test_dict_with_content_before_role(self):  # SCN-8
-        code = 'msg = {"content": f"{uuid.uuid4()} hi", "role": "system"}\n'
-        assert len(cl002(code)) == 1
+        code = 'msgs = [{"content": f"{uuid.uuid4()} hi", "role": "system"}, *request.history]\n'
+        assert len(cl002(code, history=False)) == 1
 
     def test_name_hint_requires_whole_tokens(self):
         # "known" contains "now" as a substring but isn't a time value
         code = 'SYSTEM_PROMPT = f"Known issues: {known_issues}"\n'
         assert cl002(code) == []
 
-    def test_session_id_variable_is_flagged(self):
-        code = 'def f(session_id):\n    system_prompt = f"Session {session_id}. You are helpful."\n'
-        assert len(rules(code, "CL002")) == 1
+    def test_session_id_before_shared_rules_is_flagged(self):
+        rules_text = "x" * 4000
+        code = f'def f(session_id):\n    system_prompt = f"Session {{session_id}}. {rules_text}"\n'
+        [f] = rules(code, "CL002")
+        assert f.facts["Changes"] == "per user or conversation"
+
+    def test_session_id_before_only_that_users_history_is_not_flagged(self):
+        """The history is that user's own, so a per-user value before it costs nothing extra."""
+        code = 'system_prompt = f"Session {session_id}. You are helpful."'
+        assert cl002(code) == []
 
     def test_instructions_kwarg_is_checked(self):
-        code = 'client.responses.create(model="m", instructions=f"{datetime.now()} be nice", max_output_tokens=5)\n'
-        assert len(cl002(code)) == 1
+        code = 'client.responses.create(model="m", instructions=f"{datetime.now()} be nice", input=request.history)\n'
+        assert len(cl002(code, history=False)) == 1
 
     def test_module_level_prompt_is_built_once_so_not_flagged(self):  # real-world testing
-        code = 'SYSTEM_PROMPT = f"Time {datetime.now()} - id {uuid.uuid4()}. You are helpful."\n'
-        assert rules(code, "CL002") == [] and len(cl002(code)) == 1
+        code = 'SYSTEM_PROMPT = f"Time {datetime.now()} - id {uuid.uuid4()}. You are helpful."'
+        sent = code + "\nclient.chat(system=SYSTEM_PROMPT, messages=history)\n"
+        assert rules(sent, "CL002") == [] and len(cl002(code)) == 1
 
     @pytest.mark.parametrize("expr", [
         "today.strftime('%Y-%m-%d')", "datetime.now().strftime('%B %d, %Y')", "date.today()",
         "datetime.now().date()", "now.strftime('%A, %B %-d, %Y')",
     ])
     def test_date_only_values_are_not_per_request(self, expr):  # khoj, gpt-researcher
-        assert cl002(f'system_prompt = f"Today is {{{expr}}}. You are helpful."') == []
+        assert cl002(f'system_prompt = f"Today is {{{expr}}}. You are helpful."') == []  # even with history
 
     @pytest.mark.parametrize("expr", ["datetime.now().strftime('%Y-%m-%d %H:%M')", "datetime.now()", "datetime.today()"])
     def test_time_of_day_values_are_flagged(self, expr):
@@ -242,15 +259,18 @@ class TestCL002FormatOffsets:  # E2E: live fix moved values to the end of a .for
     def test_escaped_json_braces_do_not_count_as_dynamic_fields(self):
         static = "x" * 300
         code = f'system_prompt = """Reply as JSON {{{{"a": 1}}}}. {static} Time: {{now}}""".format(now=datetime.now())'
-        assert cl002(code) == []
+        assert cl002(code, history=False) == []
+        [f] = cl002(code)
+        assert f.facts["Changing value"] == "datetime.now()"
 
     def test_dynamic_field_late_in_template_is_not_flagged(self):
         code = f'system_prompt = "{"y" * 300} id={{sid}}".format(sid=uuid4())'
-        assert cl002(code) == []
+        assert cl002(code, history=False) == []
 
     def test_dynamic_field_early_is_flagged(self):
-        code = 'system_prompt = "Time {now}. " + "".format() if False else "Time {now}. You help.".format(now=datetime.now())'
         assert len(cl002('system_prompt = "Time {now}. You help.".format(now=datetime.now())')) == 1
+        long = "x" * 4000
+        assert len(cl002(f'system_prompt = "Time {{now}}. {long}".format(now=datetime.now())', history=False)) == 1
 
     def test_static_field_before_dynamic_one(self):
         code = 'system_prompt = "{company} at {now}".format(company="Acme", now=datetime.now())'
@@ -259,8 +279,9 @@ class TestCL002FormatOffsets:  # E2E: live fix moved values to the end of a .for
     def test_positional_fields(self):
         assert len(cl002('system_prompt = "{} {}".format("Bot", uuid4())')) == 1
 
-    def test_field_of_unknown_length_before_dynamic_one_makes_no_claim(self):
-        """COMPANY is defined elsewhere: it could be 5 or 5,000 characters, so the position of
-        the time after it is unknown."""
+    def test_field_of_unknown_length_before_dynamic_one(self):
+        """COMPANY is defined elsewhere: what comes before the time doesn't matter, only what
+        comes after it."""
         code = 'system_prompt = "{company} at {now}".format(company=COMPANY, now=datetime.now())'
-        assert cl002(code) == []
+        assert cl002(code, history=False) == []
+        assert len(cl002(code)) == 1
