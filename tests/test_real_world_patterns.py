@@ -70,18 +70,32 @@ def check_existing_functions(user_input):
     assert "retried forever" in found[0].explanation
 
 
-def test_rate_limit_retry_with_continue_is_flagged():
+def test_retry_on_any_error_with_continue_is_flagged():
     code = '''
 while True:
     try:
         resp = client.messages.create(model="m", messages=[], max_tokens=10)
-    except RateLimitError:
+    except Exception:
         time.sleep(5)
         continue
-    if resp.stop_reason == "end_turn":
-        break
+    break
 '''
     assert rules(code) == ["CL001"]
+
+
+@pytest.mark.parametrize("error", ["RateLimitError", "openai.RateLimitError", "ResourceExhausted",
+                                   "(RateLimitError, TooManyRequests)"])
+def test_retry_only_on_rate_limits_is_not_flagged(error):  # a refused (429) request isn't billed
+    code = f'''
+while True:
+    try:
+        resp = client.messages.create(model="m", messages=[], max_tokens=10)
+    except {error}:
+        time.sleep(5)
+        continue
+    break
+'''
+    assert rules(code) == []
 
 
 def test_retry_with_attempt_limit_is_not_flagged():

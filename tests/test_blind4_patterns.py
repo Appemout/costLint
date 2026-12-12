@@ -212,9 +212,11 @@ def test_cl001_ipc_client_send_is_not_an_llm_call():
     assert rules(code) == []
 
 
-def test_cl001_llm_client_send_still_counts():
+def test_cl001_method_names_alone_are_not_llm_calls():
+    # CL001 counts real SDK calls, not method names: in blind reviews x.send()/x.run() named
+    # non-LLM calls (IPC, HTTP, routers) more often than LLM ones.
     code = "def run(llm_client):\n    while True:\n        llm_client.send(messages)\n"
-    assert rules(code) == ["CL001"]
+    assert rules(code) == []
 
 
 def test_cl001_console_loop_waiting_on_prompt_toolkit_is_human_paced():

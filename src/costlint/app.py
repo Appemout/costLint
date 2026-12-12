@@ -314,7 +314,7 @@ def main():
         include_cl001 = st.checkbox(
             "🧪 Experimental: CL001 runaway loops",
             value=False,
-            help="Off by default: in blind reviews most CL001 findings were false alarms",
+            help="Off by default: CL001 was rebuilt and is not yet confirmed by a fresh blind review",
         )
 
         st.markdown("---")

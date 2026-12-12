@@ -17,6 +17,7 @@ import argparse
 import hashlib
 import json
 import sys
+import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -52,12 +53,12 @@ def fetch(cache: Path, repo: str, sha: str, path: str) -> str | None:
     # A short hashed name: repo/commit/path can exceed Windows' 260-character path limit.
     local = cache / (hashlib.sha256(f"{repo}/{sha}/{path}".encode()).hexdigest()[:32] + ".py")
     if not local.exists():
-        url = f"https://raw.githubusercontent.com/{repo}/{sha}/{path}"
+        url = f"https://raw.githubusercontent.com/{repo}/{sha}/{urllib.parse.quote(path)}"
         request = urllib.request.Request(url, headers={"User-Agent": "costlint-benchmark"})
         try:
             with urllib.request.urlopen(request, timeout=60) as response:
                 data = response.read()
-        except OSError as e:
+        except (OSError, ValueError) as e:
             print(f"  could not download {repo}@{sha[:7]}/{path}: {e}", file=sys.stderr)
             return None
         local.parent.mkdir(parents=True, exist_ok=True)

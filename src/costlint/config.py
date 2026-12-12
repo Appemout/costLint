@@ -26,7 +26,8 @@ else:  # pragma: no cover - exercised on Python 3.10 only
 
 RULE_IDS = ("CL001", "CL002", "CL003", "CL004", "CL005")
 # Experimental rules: not run unless turned on with `enable` / --enable. CL001 was wrong in
-# all 13 of its findings in blind rounds 4 to 8, so it is off until it is reworked.
+# all 17 of its findings in blind rounds 4 to 10 and has been rebuilt; it stays off until a
+# fresh blind round confirms the rebuild.
 DEFAULT_OFF_RULES = frozenset({"CL001"})
 KNOWN_KEYS = {
     "exclude", "ignore", "enable", "baseline", "llm-calls", "flagship-models", "output-limit-args",

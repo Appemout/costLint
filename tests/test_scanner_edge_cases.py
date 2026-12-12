@@ -108,7 +108,7 @@ class TestCL001:
         assert len(rules(code, "CL001")) == 1
 
     def test_for_itertools_count(self):  # SCN-4
-        code = "import itertools\nfor i in itertools.count():\n    agent.run('x')\n"
+        code = "import itertools\nfor i in itertools.count():\n    client.chat.completions.create(model='m', messages=[])\n"
         assert len(rules(code, "CL001")) == 1
 
     def test_for_range_is_bounded(self):
