@@ -86,11 +86,30 @@ TURN_GUARD_HINTS = (
     # Time-based bounds: `if now >= deadline: break`
     "timeout", "deadline", "expir", "time_limit", "end_time", "max_time", "max_wait", "max_dur",
 )
+# Clock reads that bound a loop when compared: `if time.time() > deadline: break`.
+CLOCK_CALLS = {
+    "time.time", "time.monotonic", "time.perf_counter", "monotonic", "perf_counter",
+    "datetime.now", "datetime.datetime.now", "datetime.utcnow", "datetime.datetime.utcnow",
+    "loop.time", "asyncio.get_event_loop().time",
+}
+# Methods that run a LangChain chat model: llm.invoke(messages).
+LANGCHAIN_CALL_METHODS = {"invoke", "ainvoke", "stream", "astream", "batch", "abatch"}
+# Errors that mean "rate limited / over quota": the request was refused and isn't billed, so a
+# loop that retries only these waits rather than spends (HTTP 429).
+# `while self.remaining:` / `while steps_left:`: a loop condition that is a running-down budget.
+BUDGET_TOKENS = {"remaining", "budget", "left"}
+RATE_LIMIT_ERRORS = {
+    "RateLimitError", "ResourceExhausted", "TooManyRequests", "TooManyRequestsError",
+    "RateLimitExceeded", "RateLimitException", "QuotaExceeded", "QuotaExceededError",
+    # also refused before the model runs, so not billed: unknown model (404), prompt too long
+    "NotFoundError", "ContextWindowExceededError",
+}
 # Bare function names that contain an LLM word but name a getter/setup step or a non-LLM
 # object, e.g. get_llm_router(), prepare_org_llm_runtime(), generate_table().
 NON_LLM_NAME_PREFIXES = {
     "get", "set", "prepare", "load", "init", "setup", "create", "build", "make", "is", "has",
     "register", "configure", "resolve", "reset", "close", "update",
+    "record", "log", "track", "emit", "report", "count", "save", "store", "print", "format",
 }
 NON_LLM_NAME_TOKENS = {
     "router", "runtime", "config", "settings", "client", "table", "panel", "layout", "db",
@@ -330,11 +349,13 @@ USER_INPUT_CALLS = {
     "prompt", "prompt_toolkit.prompt", "session.prompt", "questionary.text",
     "click.prompt", "typer.prompt", "ainput", "aioconsole.ainput",
 }
-USER_INPUT_METHODS = {"receive_text", "receive_json", "receive_bytes", "chat_input"}
+USER_INPUT_METHODS = {"receive_text", "receive_json", "receive_bytes", "chat_input", "input"}
 # Helper names that read user input, e.g. self.get_input(), prompt_user(), ask_user().
 USER_INPUT_NAME_HINTS = [
     {"get", "input"}, {"read", "input"}, {"wait", "input"}, {"prompt", "user"}, {"ask", "user"},
     {"wait", "user"}, {"get", "user", "message"}, {"read", "user", "message"}, {"next", "input"},
+    {"async", "input"}, {"user", "input"}, {"approval"},
+    {"input", "fallback"}, {"confirm", "fallback"}, {"prompt", "yes"}, {"ask", "question"},
     {"record", "audio"}, {"listen"},
 ]
 # Worker loops that block on a queue/socket are paced by incoming work, e.g.
@@ -859,6 +880,12 @@ class _CostLeakScanner(ast.NodeVisitor):
         # Every node of the file, walked once and reused by the passes below (same order as
         # ast.walk). Walking the tree once per pass made large repos noticeably slower.
         nodes = list(ast.walk(tree))
+        self._nodes = nodes
+        self._strict_llm_funcs: set[str] | None = None
+        self._lc_vars: set[str] | None = None
+        self._chat_vars: set[str] | None = None
+        self._queue_vars: set[str] | None = None
+        self._defined_functions = {n.name for n in nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
         # String constants assigned in the function being visited (model = "gpt-5.5").
         self._local_strings: dict[str, str] = {}
         self._local_exprs: dict[str, ast.expr] = {}  # name -> value, for names assigned once
@@ -908,6 +935,16 @@ class _CostLeakScanner(ast.NodeVisitor):
                     self._ends_at_stop_iteration.update(
                         id(x) for x in ast.walk(stmt) if isinstance(x, (ast.While, ast.For, ast.AsyncFor))
                     )
+        #   while True:
+        #       try: chunk = next(iterator)
+        #       except StopIteration: break
+        for n in nodes:
+            if isinstance(n, (ast.While, ast.For, ast.AsyncFor)):
+                for stmt in n.body:
+                    if isinstance(stmt, ast.Try) and any(
+                        _catches(h, "StopIteration") and self._has_exit(h.body) for h in stmt.handlers
+                    ):
+                        self._ends_at_stop_iteration.add(id(n))
         for n in nodes:
             if isinstance(n, ast.Dict):
                 self._catalog_ids.update(id(k) for k in n.keys if isinstance(k, ast.Constant))
@@ -1300,32 +1337,63 @@ class _CostLeakScanner(ast.NodeVisitor):
     # ------------------------------------------------------------------ CL001
 
     def _check_unbounded_loop(self, node: ast.While | ast.For | ast.AsyncFor) -> None:
-        if not self._loop_runs_forever(node) or self._has_turn_guard(node):
-            return
+        if self._has_turn_guard(node) or self._has_counter_guard(node):
+            return  # a turn, attempt or time limit
+        if isinstance(node, ast.While) and any(
+            isinstance(n, (ast.Name, ast.Attribute)) and _tokens(_full_name(n).rsplit(".", 1)[-1]) & BUDGET_TOKENS
+            for n in ast.walk(node.test)
+        ):
+            return  # while self.remaining: / while budget_left: a budget that runs down
         if id(node) in self._ends_at_stop_iteration:
             return  # reads an iterator until StopIteration ends it: bounded by the stream
+        if not isinstance(node, ast.While) and not self._loop_runs_forever(node):
+            return  # for x in items / range(n): bounded
         calls = [n for n in _walk_shallow(node) if isinstance(n, ast.Call)]
-        if not any(self._is_llm_call(n) for n in calls):
+        llm_calls = [n for n in calls if self._is_loop_llm_call(n)]
+        if not llm_calls:
             return
+        if self._helper_runs_out(node, llm_calls):
+            return  # `nxt = next_mode(mode)` ... `if nxt is None: break`: a helper decides when to stop
         if any(self._waits_for_input(n) for n in calls):
             return  # paced by a human or a work queue, not a runaway agent loop
-        if not self._has_exit(node.body):
-            if self._sleeps_every_pass(node.body):
-                return  # a scheduled job or monitor (work, then sleep), not a runaway loop
+        if isinstance(node, ast.While) and any(
+            isinstance(n, (ast.Name, ast.Attribute)) and "interruptions" in _tokens(_full_name(n).rsplit(".", 1)[-1])
+            for n in ast.walk(node.test)
+        ):
+            return  # while result.interruptions: each pass waits for a person to approve a tool call
+        runs_forever = self._loop_runs_forever(node)
+        retry_loop = runs_forever and self._retries_until_success(node.body)
+        if not retry_loop and self._sleeps_every_pass(node.body):
+            return  # a scheduled job or monitor (work, then sleep), paced by the clock
+        if runs_forever and not self._has_exit(node.body):
             explanation = (
-                "Loop that calls an LLM/agent has no exit and no maximum turn/retry guard, "
-                "so it can run (and bill) indefinitely."
+                "Loop that calls an LLM has no exit and no turn limit, so it can run (and bill) "
+                "indefinitely."
             )
             exit_fact = "none"
-        elif self._retries_on_error(node.body):
+        elif runs_forever and self._retries_on_error(node.body):
             explanation = (
-                "Loop retries the LLM/agent call on errors with no attempt limit: if the call keeps "
-                "failing (invalid output, rate limits, outages) it is retried forever, billing every attempt."
+                "Loop retries the LLM call on errors with no attempt limit: if the call keeps "
+                "failing (invalid output, timeouts, outages) it is retried forever, billing every attempt."
             )
             exit_fact = "only when the call succeeds; errors go round the loop again"
+        elif runs_forever and self._retries_on_bad_reply(node, llm_calls):
+            explanation = (
+                "Loop calls the LLM again whenever its reply fails a check, with no attempt limit: a "
+                "model that keeps giving an invalid answer is called forever, billing every attempt."
+            )
+            exit_fact = "only when the reply passes the check"
+        elif self._feeds_back(node, llm_calls, self._names_read_by_local_llm_functions(llm_calls)):
+            explanation = (
+                "Agent loop with no turn limit: the model's answer (or tool results) is fed back and "
+                "the LLM is called again until the model itself decides to stop. A model that keeps "
+                "asking for tools keeps the loop going, and every turn re-sends the growing "
+                "conversation, so each turn costs more than the last."
+            )
+            exit_fact = "only when the model stops asking for more (its own decision)"
         else:
             return
-        llm_call = next(n for n in calls if self._is_llm_call(n))
+        llm_call = llm_calls[0]
         if isinstance(node, ast.While):
             header = f"while {_short(node.test, 60)}"
         else:
@@ -1333,7 +1401,8 @@ class _CostLeakScanner(ast.NodeVisitor):
         self._add(
             "CL001", "Unbounded Agent / Tool Retry Loop", "high", node,
             explanation=explanation,
-            fix="Add a counter-based guard: `max_turns = 5` with break on iteration limit.",
+            fix="Add a turn limit: count the turns (e.g. `for turn in range(MAX_TURNS):`) and stop, "
+                "or raise, when the limit is reached.",
             facts={
                 "Loop": header,
                 "LLM call in loop": f"{_full_name(llm_call.func)}() at line {llm_call.lineno}",
@@ -1342,7 +1411,232 @@ class _CostLeakScanner(ast.NodeVisitor):
             },
         )
 
+    def _is_loop_llm_call(self, node: ast.Call) -> bool:
+        """An LLM call for CL001: a real SDK endpoint (as for CL003), a function in this file that
+        makes one, a LangChain chat model's invoke(), or a function from elsewhere whose name says
+        it calls an LLM (ask_llm(), gpt_call()). Method names alone (x.run(), x.generate()) don't
+        count: in blind reviews they named non-LLM calls more often than LLM ones."""
+        if self._is_llm_completion_call(node) or self._is_extra_llm_call(node):
+            return True
+        func = node.func
+        local = self._local_strict_llm_functions()
+        if isinstance(func, ast.Name):
+            if func.id in local:
+                return True
+            return func.id not in self._defined_functions and func.id.lower() not in UTILITY_FUNCS \
+                and _name_suggests_llm_call(func.id)
+        if isinstance(func, ast.Attribute):
+            if isinstance(func.value, ast.Name) and func.value.id in ("self", "cls") and func.attr in local:
+                return True
+            kwargs = {k.arg for k in node.keywords if k.arg}
+            if func.attr in ("run", "run_sync", "run_streamed") and (
+                "agent" in kwargs and kwargs & {"messages", "input"}  # OpenAI Swarm: client.run(agent=, messages=)
+                or _full_name(func.value).rsplit(".", 1)[-1] == "Runner"  # OpenAI Agents SDK: Runner.run(agent, input)
+            ):
+                return True
+            if func.attr.startswith("send_message") and _full_name(func.value) in self._chat_session_vars():
+                return True  # chat = client.chats.create(...) / model.start_chat(); chat.send_message(...)
+            if func.attr in LANGCHAIN_CALL_METHODS:
+                owner = _full_name(func.value)
+                return owner in self._langchain_model_vars() or bool(_tokens(owner.rsplit(".", 1)[-1]) & {"llm", "llms"})
+        return False
+
+    def _names_read_by_local_llm_functions(self, llm_calls: list[ast.Call]) -> set[str]:
+        """Module-level or self.* names read inside the local functions these calls go to, e.g.
+        `single_chat_completion()` sending the global `conversation_history`."""
+        local = self._local_strict_llm_functions()
+        called = set()
+        for c in llm_calls:
+            f = c.func
+            if isinstance(f, ast.Name) and f.id in local:
+                called.add(f.id)
+            elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) \
+                    and f.value.id in ("self", "cls") and f.attr in local:
+                called.add(f.attr)
+        names: set[str] = set()
+        for n in self._nodes:
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in called:
+                params = {a.arg for a in [*n.args.posonlyargs, *n.args.args, *n.args.kwonlyargs]}
+                assigned = {_full_name(t) for x in ast.walk(n) if isinstance(x, ast.Assign) for t in x.targets}
+                for x in ast.walk(n):
+                    if isinstance(x, ast.Attribute) and isinstance(x.value, ast.Name) and x.value.id == "self":
+                        names.add(_full_name(x))
+                    elif isinstance(x, ast.Name) and x.id not in params and x.id not in assigned:
+                        names.add(x.id)
+        return names
+
+    def _is_extra_llm_call(self, node: ast.Call) -> bool:
+        return bool(self.options.llm_calls) and self.options.is_extra_llm_call(_full_name(node.func))
+
+    def _local_strict_llm_functions(self) -> set[str]:
+        """Functions in this file that (transitively) make a real SDK LLM call."""
+        if self._strict_llm_funcs is None:
+            funcs = [n for n in self._nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+            calls = {id(f): [n for n in _walk_shallow(f) if isinstance(n, ast.Call)] for f in funcs}
+            names: set[str] = set()
+            changed = True
+            while changed:
+                changed = False
+                for f in funcs:
+                    if f.name in names:
+                        continue
+                    for c in calls[id(f)]:
+                        func = c.func
+                        local = (isinstance(func, ast.Name) and func.id in names) or (
+                            isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+                            and func.value.id in ("self", "cls") and func.attr in names)
+                        if local or self._is_llm_completion_call(c) or self._is_extra_llm_call(c):
+                            names.add(f.name)
+                            changed = True
+                            break
+            self._strict_llm_funcs = names
+        return self._strict_llm_funcs
+
+    def _chat_session_vars(self) -> set[str]:
+        """Names bound to a Gemini chat session: `chat = client.chats.create(...)`, `model.start_chat()`."""
+        if self._chat_vars is None:
+            self._chat_vars = set()
+            for n in self._nodes:
+                if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call):
+                    name = _full_name(n.value.func)
+                    if name.endswith(("chats.create", "start_chat")):
+                        self._chat_vars.update(_full_name(t) for t in n.targets if _full_name(t))
+        return self._chat_vars
+
+    def _langchain_model_vars(self) -> set[str]:
+        """Names bound to a LangChain chat model in this file: `llm = ChatOpenAI(...)`."""
+        if self._lc_vars is None:
+            self._lc_vars = set()
+            if self.langchain_names or self.langchain_modules:
+                for n in self._nodes:
+                    if isinstance(n, (ast.Assign, ast.AnnAssign)) and isinstance(n.value, ast.Call):
+                        name = _full_name(n.value.func).rsplit(".", 1)[-1]
+                        if name.startswith("Chat") or name == LANGCHAIN_INIT_CHAT_MODEL:
+                            targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+                            self._lc_vars.update(_full_name(t) for t in targets if _full_name(t))
+        return self._lc_vars
+
+    @staticmethod
+    def _has_counter_guard(node: ast.While | ast.For | ast.AsyncFor) -> bool:
+        """A counter changed in the loop and compared in it (`n_try += 1` ... `if n_try == max_try`,
+        `while turns < limit`, a countdown), or a clock compared in it (`time.time() > deadline`)."""
+        body_nodes = [n for stmt in node.body for n in ast.walk(stmt)]
+        counters = set()
+        for n in body_nodes:
+            if isinstance(n, ast.AugAssign) and isinstance(n.op, (ast.Add, ast.Sub, ast.Mult)):
+                counters.add(_full_name(n.target))  # n += 1, budget *= 2
+            elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) \
+                    and n.func.attr in ("pop", "remove", "popleft"):
+                counters.add(_full_name(n.func.value))  # a list the loop shrinks: len(items) > 1
+            elif isinstance(n, ast.Delete):
+                for t in n.targets:
+                    if isinstance(t, ast.Subscript):
+                        counters.add(_full_name(t.value))
+            elif isinstance(n, ast.Assign):
+                # n = n + 1, start = max(end, start + 1): the name itself, stepped by + or -
+                stepped = {_full_name(x) for b in ast.walk(n.value)
+                           if isinstance(b, ast.BinOp) and isinstance(b.op, (ast.Add, ast.Sub))
+                           for x in (b.left, b.right)}
+                for t in n.targets:
+                    if _full_name(t) and _full_name(t) in stepped:
+                        counters.add(_full_name(t))
+        counters.discard("")
+
+        def compares_counter(expr: ast.AST) -> bool:
+            for cmp in ast.walk(expr):
+                if not isinstance(cmp, ast.Compare):
+                    continue
+                for part in ast.walk(cmp):
+                    if isinstance(part, (ast.Name, ast.Attribute)) and _full_name(part) in counters:
+                        return True
+                    if isinstance(part, ast.Call) and _full_name(part.func) in CLOCK_CALLS:
+                        return True
+            return False
+
+        # One step back: `allow_tools = turn < MAX` ... `if not allow_tools: return`.
+        flags = {_full_name(t) for n in body_nodes if isinstance(n, ast.Assign) and compares_counter(n.value)
+                 for t in n.targets if isinstance(t, ast.Name)}
+        # Only comparisons that can end the loop: in its condition, or in an `if` that leaves it.
+        tests = [node.test] if isinstance(node, ast.While) else []
+        tests += [n.test for n in body_nodes if isinstance(n, ast.If) and _CostLeakScanner._has_exit(n.body)]
+        if any(isinstance(x, ast.Name) and x.id in flags for t in tests for x in ast.walk(t)):
+            return True
+        compares = [c for t in tests for c in ast.walk(t) if isinstance(c, ast.Compare)]
+        for cmp in compares:
+            for part in ast.walk(cmp):
+                if isinstance(part, (ast.Name, ast.Attribute)) and _full_name(part) in counters:
+                    return True
+                if isinstance(part, ast.Call) and _full_name(part.func) in CLOCK_CALLS:
+                    return True
+        return False
+
+    @staticmethod
+    def _feeds_back(node: ast.While | ast.For | ast.AsyncFor, llm_calls: list[ast.Call],
+                    extra_read: set[str] | frozenset[str] = frozenset()) -> bool:
+        """True if the loop can go round again with new input for the LLM: something the LLM call
+        reads (messages, input, contents...) is appended to, extended or reassigned in the loop,
+        and the loop doesn't always leave after one pass."""
+        if any(_CostLeakScanner._always_exits(stmt) for stmt in node.body) and not any(
+            isinstance(n, ast.Continue) for n in _CostLeakScanner._loop_level_nodes(node.body)
+        ):
+            return False  # every pass ends the loop: it runs once
+        read: set[str] = set()
+        for call in llm_calls:
+            for arg in [*call.args, *(k.value for k in call.keywords)]:
+                for n in ast.walk(arg):
+                    if isinstance(n, (ast.Name, ast.Attribute)):
+                        read.add(_full_name(n))
+        read.update(extra_read)
+        read.discard("")
+        # One step back: `kwargs = dict(model=m, messages=msgs)` ... `create(**kwargs)` reads msgs too.
+        for stmt in node.body:
+            for n in ast.walk(stmt):
+                if isinstance(n, ast.Assign) and any(_full_name(t) in read for t in n.targets):
+                    read.update(_full_name(x) for x in ast.walk(n.value) if isinstance(x, (ast.Name, ast.Attribute)))
+        read.discard("")
+        # Names that hold the model's output in this loop (resp = client...create(...)), and names
+        # computed from them (calls = handle_tool_calls(resp)): only these feed the model back.
+        outputs = _CostLeakScanner._llm_output_names(node, llm_calls)
+        for stmt in node.body:
+            for n in ast.walk(stmt):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) \
+                        and n.func.attr in ("append", "extend", "insert", "update", "add", "add_message", "add_messages") \
+                        and _full_name(n.func.value) in read:
+                    return True
+                if isinstance(n, ast.AugAssign) and _full_name(n.target) in read:
+                    return True
+                targets = [x for t in getattr(n, "targets", []) for x in ast.walk(t)
+                           if isinstance(x, (ast.Name, ast.Attribute))]
+                if isinstance(n, ast.Assign) and any(_full_name(t) in read for t in targets) and any(
+                    isinstance(x, (ast.Name, ast.Attribute)) and _full_name(x) in outputs for x in ast.walk(n.value)
+                ):
+                    if not any(isinstance(x, ast.Call) and any(x is c for c in llm_calls) for x in ast.walk(n.value)):
+                        return True
+        return False
+
+    @staticmethod
+    def _always_exits(stmt: ast.stmt) -> bool:
+        """True if every path through this statement leaves the loop (break/return/raise)."""
+        if isinstance(stmt, (ast.Break, ast.Return, ast.Raise)):
+            return True
+        def ends(body: list[ast.stmt]) -> bool:
+            return any(_CostLeakScanner._always_exits(s) for s in body)
+
+        if isinstance(stmt, ast.If):
+            return ends(stmt.body) and ends(stmt.orelse)
+        if isinstance(stmt, ast.Try):
+            if ends(stmt.finalbody):
+                return True
+            return (ends(stmt.body) or ends(stmt.orelse)) and all(ends(h.body) for h in stmt.handlers)
+        return False
+
     def _waits_for_input(self, node: ast.Call) -> bool:
+        if any(isinstance(a, ast.Name) and a.id == "input" for a in node.args):
+            return True  # loop.run_in_executor(None, input) / asyncio.to_thread(input, prompt)
+        if isinstance(node.func, ast.BoolOp) and any(
+            isinstance(v, ast.Name) and v.id == "input" for v in node.func.values
+        ):
+            return True  # (self.reader or input)(prompt)
         name = _full_name(node.func)
         if name in USER_INPUT_CALLS or name.endswith("Prompt.ask"):
             return True
@@ -1351,8 +1645,8 @@ class _CostLeakScanner(ast.NodeVisitor):
         local = getattr(self, "local_input_functions", set())
         if isinstance(node.func, ast.Name) and node.func.id in local:
             return True
-        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)                 and node.func.value.id in ("self", "cls") and node.func.attr in local:
-            return True
+        if isinstance(node.func, ast.Attribute) and node.func.attr in local:
+            return True  # self.ask_user() / CONSOLE.ask(): a method in this file that waits for input
         last = name.rsplit(".", 1)[-1]
         if any(hint <= _tokens(last) for hint in USER_INPUT_NAME_HINTS):
             return True
@@ -1363,7 +1657,20 @@ class _CostLeakScanner(ast.NodeVisitor):
         if node.func.attr == "wait" and not node.args and not node.keywords:
             return True  # await event.wait()
         owner = _full_name(node.func.value)
+        if node.func.attr in PACED_METHODS and owner in self._queue_names():
+            return True  # audio_q = queue.Queue() ... audio_q.get(timeout=3)
         return node.func.attr in PACED_METHODS and bool(_tokens(owner) & PACED_SOURCE_TOKENS)
+
+    def _queue_names(self) -> set[str]:
+        """Names bound to a queue in this file: `q = queue.Queue()`, `self.jobs = asyncio.Queue()`."""
+        if self._queue_vars is None:
+            self._queue_vars = set()
+            for n in self._nodes:
+                if isinstance(n, (ast.Assign, ast.AnnAssign)) and isinstance(n.value, ast.Call):
+                    if _full_name(n.value.func).rsplit(".", 1)[-1].endswith("Queue"):
+                        targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+                        self._queue_vars.update(_full_name(t) for t in targets if _full_name(t))
+        return self._queue_vars
 
     @classmethod
     def _retries_on_error(cls, body: list[ast.stmt]) -> bool:
@@ -1374,12 +1681,104 @@ class _CostLeakScanner(ast.NodeVisitor):
                 continue
             body_exits = cls._has_exit(node.body)
             for handler in node.handlers:
-                if cls._has_exit(handler.body) or cls._delegates_retry_count(handler.body):
+                if any(cls._always_exits(s) for s in handler.body) or cls._delegates_retry_count(handler.body):
                     continue
+                if cls._catches_only_rate_limits(handler):
+                    continue  # a refused (429) request isn't billed: the loop waits, it doesn't spend
                 retries = any(isinstance(n, ast.Continue) for n in cls._loop_level_nodes(handler.body))
                 if retries or body_exits:
                     return True
         return False
+
+    @classmethod
+    def _retries_until_success(cls, body: list[ast.stmt]) -> bool:
+        """`try: ...; return x` with a handler that goes round again: a retry loop, whose sleep is
+        a backoff."""
+        for node in cls._loop_level_nodes(body):
+            if isinstance(node, ast.Try) and cls._has_exit(node.body + node.orelse):
+                for handler in node.handlers:
+                    if not any(cls._always_exits(s) for s in handler.body) \
+                            and not cls._delegates_retry_count(handler.body) \
+                            and not cls._catches_only_rate_limits(handler):
+                        return True
+        return False
+
+    @classmethod
+    def _retries_on_bad_reply(cls, node: ast.While | ast.For | ast.AsyncFor, llm_calls: list[ast.Call]) -> bool:
+        """`reply = llm(...)` ... `if not valid(reply): continue` ... `return reply`: the loop asks
+        again until the reply passes a check."""
+        if not cls._has_exit(node.body):
+            return False
+        outputs = cls._llm_output_names(node, llm_calls)
+        for n in cls._loop_level_nodes(node.body):
+            if isinstance(n, ast.If) and any(isinstance(x, ast.Continue) for x in n.body) and any(
+                isinstance(x, (ast.Name, ast.Attribute)) and _full_name(x) in outputs for x in ast.walk(n.test)
+            ):
+                shrinks = any(isinstance(x, ast.Delete) or (
+                    isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute)
+                    and x.func.attr in ("pop", "remove", "popleft", "discard"))
+                    for stmt in n.body for x in ast.walk(stmt))
+                if not shrinks:  # `del params["max_tokens"]; continue` runs out of things to drop
+                    return True
+        return False
+
+    @classmethod
+    def _helper_runs_out(cls, node: ast.While | ast.For | ast.AsyncFor, llm_calls: list[ast.Call]) -> bool:
+        """The loop leaves when a value from a (non-LLM) helper call is None:
+        `step = self._next(history)` / `if step is None: raise`."""
+        llm_ids = {id(c) for c in llm_calls}
+        outputs = cls._llm_output_names(node, llm_calls)
+        from_helper: set[str] = set()
+        for stmt in node.body:
+            for n in ast.walk(stmt):
+                if isinstance(n, ast.Assign) and isinstance(n.value, (ast.Call, ast.Await)):
+                    call = n.value.value if isinstance(n.value, ast.Await) else n.value
+                    if not isinstance(call, ast.Call) or id(call) in llm_ids:
+                        continue
+                    if any(isinstance(x, (ast.Name, ast.Attribute)) and _full_name(x) in outputs
+                           for a in [*call.args, *(k.value for k in call.keywords)] for x in ast.walk(a)):
+                        continue  # computed from the model's reply: that's the model's own signal
+                    for t in n.targets:
+                        for x in ast.walk(t):
+                            if isinstance(x, ast.Name):
+                                from_helper.add(x.id)
+        from_helper -= outputs
+        from_helper -= {_full_name(n.func.value) for stmt in node.body for n in ast.walk(stmt)
+                        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                        and n.func.attr in ("append", "extend", "insert")}
+        for stmt in node.body:
+            for n in ast.walk(stmt):
+                if isinstance(n, ast.If) and cls._has_exit(n.body) and isinstance(n.test, ast.Compare) \
+                        and len(n.test.ops) == 1 and isinstance(n.test.ops[0], ast.Is) \
+                        and isinstance(n.test.comparators[0], ast.Constant) and n.test.comparators[0].value is None \
+                        and isinstance(n.test.left, ast.Name) and n.test.left.id in from_helper:
+                    return True
+        return False
+
+    @staticmethod
+    def _llm_output_names(node: ast.While | ast.For | ast.AsyncFor, llm_calls: list[ast.Call]) -> set[str]:
+        """Names holding the model's output in this loop, and names computed from them."""
+        llm_ids = {id(c) for c in llm_calls}
+        outputs: set[str] = set()
+        for _ in range(3):
+            for stmt in node.body:
+                for n in ast.walk(stmt):
+                    if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None:
+                        uses = any(id(x) in llm_ids or (isinstance(x, (ast.Name, ast.Attribute))
+                                   and _full_name(x) in outputs) for x in ast.walk(n.value))
+                        if uses:
+                            targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+                            outputs.update(_full_name(x) for t in targets for x in ast.walk(t)
+                                           if isinstance(x, (ast.Name, ast.Attribute)))
+        outputs.discard("")
+        return outputs
+
+    @staticmethod
+    def _catches_only_rate_limits(handler: ast.ExceptHandler) -> bool:
+        if handler.type is None:
+            return False
+        types = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+        return all(_full_name(t).rsplit(".", 1)[-1] in RATE_LIMIT_ERRORS for t in types)
 
     @classmethod
     def _sleeps_every_pass(cls, body: list[ast.stmt]) -> bool:
@@ -1388,9 +1787,10 @@ class _CostLeakScanner(ast.NodeVisitor):
         stack: list[ast.AST] = list(body)
         while stack:
             node = stack.pop()
-            if isinstance(node, (ast.ExceptHandler, ast.For, ast.AsyncFor, ast.While, ast.FunctionDef,
+            if isinstance(node, (ast.ExceptHandler, ast.While, ast.FunctionDef,
                                  ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda, ast.If)):
-                continue  # not every pass: handlers, nested loops, conditional branches
+                continue  # not every pass: handlers, while loops, conditional branches
+            # (a `for` over the day's schedule that sleeps between items paces the outer loop too)
             if isinstance(node, ast.Call) and _full_name(node.func).rsplit(".", 1)[-1] == "sleep":
                 return True
             stack.extend(ast.iter_child_nodes(node))
@@ -1434,10 +1834,17 @@ class _CostLeakScanner(ast.NodeVisitor):
                 test_names = {_full_name(n) for n in ast.walk(test) if isinstance(n, (ast.Name, ast.Attribute))}
                 if test_names & (self._assigned_names(node.body) | self._mutated_names(node.body)):
                     return False
+                if any(name.startswith("self.") and name[5:] in self._property_names() for name in test_names):
+                    return False  # while self.remaining: a property, computed again on every pass
         else:
             if not self._is_infinite_iterator(node.iter):
                 return False  # for x in items / range(n): bounded
         return True
+
+    def _property_names(self) -> set[str]:
+        """Methods in this file decorated with @property (not @cached_property)."""
+        return {n.name for n in self._nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and any(_full_name(d) == "property" for d in n.decorator_list)}
 
     @staticmethod
     def _is_infinite_iterator(node: ast.expr) -> bool:
@@ -1496,13 +1903,20 @@ class _CostLeakScanner(ast.NodeVisitor):
 
     @staticmethod
     def _has_turn_guard(node: ast.AST) -> bool:
-        """A comparison against a max_turns-style name on either side."""
+        """A comparison against a max_turns-style name on either side, including a settings key
+        (`steps > limits["maxSteps"]`)."""
         for child in ast.walk(node):
             if isinstance(child, ast.Compare):
                 for operand in [child.left, *child.comparators]:
-                    if isinstance(operand, (ast.Name, ast.Attribute)):
-                        name = _full_name(operand).lower()
-                        if any(h in name for h in TURN_GUARD_HINTS):
+                    for part in ast.walk(operand):
+                        if isinstance(part, (ast.Name, ast.Attribute)):
+                            name = _full_name(part)
+                        elif isinstance(part, ast.Constant) and isinstance(part.value, str):
+                            name = part.value
+                        else:
+                            continue
+                        name = name.lower().replace("_", "")
+                        if any(h.replace("_", "") in name for h in TURN_GUARD_HINTS):
                             return True
         return False
 

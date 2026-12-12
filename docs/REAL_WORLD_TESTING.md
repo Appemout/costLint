@@ -4,7 +4,7 @@ CostLint's rules are heuristics, so we measured them on real code rather than on
 
 Judged findings from these rounds are kept as an answer key in [benchmark/](../benchmark/README.md), which CI runs on every pull request.
 
-## Where each rule stands (2026-12-09)
+## Where each rule stands (2026-12-12)
 
 | Rule | Confidence | Latest measurement | Default |
 |---|---|---|---|
@@ -12,9 +12,27 @@ Judged findings from these rounds are kept as an answer key in [benchmark/](../b
 | CL002 prompt cache | medium | 53% real cost problems (8 of 15), targeted GitHub search | on |
 | CL005 browser MCP | medium | 83% real configurations (25 of 30), targeted GitHub search | on |
 | CL004 flagship model | unverified | one real-world finding so far | on |
-| CL001 runaway loop | low | 0 of 13 correct, blind rounds 4 to 8 | **off** (turn on with `enable`) |
+| CL001 runaway loop | low | rebuilt: 80% (55 of 69 decided) on 670 new GitHub files before that round's fixes; the old rule was 0 of 17 in blind rounds 4 to 10 | **off** (turn on with `enable`) |
 
 Most numbers were judged by Claude, not by independent reviewers; rounds 5 and 6 were also labeled by GPT (Cohen's kappa 0.84). The sections below give each measurement, newest first.
+
+## CL001 rebuild (2026-12-12)
+
+The old CL001 was wrong on all 17 of its findings in blind rounds 4 to 10: it took names that looked like LLM calls for LLM calls, missed limits written in ways it didn't know, and never looked at the most common runaway shape, an agent loop that feeds tool results back with no turn limit. It was rebuilt from 923 GitHub files with loops around LLM calls (code searches for tool-call loops, retry loops and agent frameworks); its loops were judged by Claude agents against `benchmark/GUIDELINES.md` and added to the answer key.
+
+**Blind check.** A second GitHub search with different queries, skipping every repo seen before, gave 670 files from 648 repos with 479 loops around LLM calls. The rebuilt CL001 reported 71 of them:
+
+| | Count |
+|---|---|
+| correct | 55 |
+| false alarm | 14 |
+| unsure | 2 |
+
+That is 80% of decided findings. In a random sample of 40 loops it stayed silent on, 9 hid a real problem (three of them outer chat loops around an inner agent loop, counted once in the labels). I read each false alarm and miss in the code. The false alarms were loops paced by a queue or a human approval step, limits checked through a flag or a doubling budget, retries of errors that aren't billed (404, context too long), loops that always run once, and helpers that stop the loop when they run out of fallbacks. The misses were handlers that leave only for one special error and retry everything else, a sleep before each retry taken for a schedule, retrying until the reply passes a check, and an agent loop calling a function that sends a global history. After the fixes, on the same files: 65 correct, 2 false alarms (a retry against a configurable server, and a per-tool limit), 2 misses left. These after-fix numbers are not blind.
+
+**Frozen test repos.** On the 172 frozen repos the rebuilt rule reported 61 loops: 40 correct (30 agent loops in learn-claude-code, five retry loops in babyagi, and agent loops in agentops, generative-ai, anthropic-cookbook, deepeval and openai-cookbook) and 21 false alarms. 18 of the false alarms were openai-agents-python examples whose loops wait for a person through helpers defined in another file (`input_with_fallback()`, `confirm_with_fallback()`), `prompt_yes_no()`, `loop.run_in_executor(None, input)` or the SDK's `while result.interruptions:` approval loop. After the fixes it reports 40 loops there, all judged correct. The old CL001 reported 9.
+
+All verdicts were made by Claude, not by people. CL001 stays off by default and *low* confidence until a fresh blind round confirms the fixes.
 
 ## 0.6.0: blind round 9 (2026-12-09)
 

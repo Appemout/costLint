@@ -17,11 +17,29 @@ For calls CostLint stayed silent on (recall checks): **miss** if the rule's prob
 
 ## What each rule claims
 
-**CL001: Runaway agent or retry loop.** A loop calls an LLM or agent and can repeat forever: it
-has no turn, attempt or deadline limit, and either no exit at all, or an error handler that keeps
-retrying. Not a problem when the loop is paced by a person (it waits for user input each turn) or
-by incoming work (it blocks on a queue, socket or stream), when a helper it calls stops it (for
-example, by raising when a list runs out), or when what it calls isn't an LLM call.
+**CL001: Runaway agent or retry loop.** A loop calls an LLM and can repeat, billing each time,
+with no turn, attempt, time or budget limit. Three shapes count:
+- **agent loop**: the model's answer is fed back and the LLM is called again, and the only way
+  out is the model's own signal (no more tool calls, `stop_reason != "tool_use"`, a final answer,
+  `finish_reason != "length"`);
+- **retry forever**: an error handler (or a check of the reply) sends the call again with no
+  attempt limit;
+- **no exit**: nothing ever leaves the loop.
+
+Not a problem when:
+- a counter, deadline or budget limits the loop (`if turns >= MAX_TURNS: break`,
+  `while n < max_try`, `for _ in range(max_steps)`), even when the limit is large;
+- the loop is paced by a person (it waits for user input each turn), by incoming work (it blocks
+  on a queue, socket or stream) or by a clock (a scheduler or service that sleeps each pass);
+- the handler retries only errors the provider refuses before the model runs, so they aren't
+  billed: rate-limit or quota errors (`RateLimitError`, `ResourceExhausted`, HTTP 429), an unknown
+  model (`NotFoundError`, 404) or a prompt too long for the context window
+  (`ContextWindowExceededError`). Retrying on timeouts, server errors or invalid output counts;
+- a helper it calls stops it (for example, by raising when a list runs out);
+- what it calls isn't an LLM call.
+
+An outer chat loop that waits for the user is judged on its own; an agent loop inside it (or in a
+function it calls) is a separate finding.
 
 **CL002: Broken prompt-cache prefix.** A system prompt is built per call or session, and a value
 that changes per request (the current time, a UUID, a request or session ID) appears near its
