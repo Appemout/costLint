@@ -19,7 +19,7 @@ CONFIDENCE_SHORT = {"high": "high", "medium": "med", "low": "low", "unverified":
 CONFIDENCE_TEXT = {
     "high": "high (at least 90% correct in blind reviews)",
     "medium": "medium (usually right in review, but under 90% or on few findings; check before acting)",
-    "low": "low (often wrong in blind reviews; review before acting; doesn't fail checks)",
+    "low": "low (not yet confirmed in a fresh blind review; review before acting; doesn't fail checks)",
     "unverified": "unverified (too few real-world findings to measure)",
 }
 # Patches need somewhere to go, so live (AI) mode writes here when --out isn't given.
