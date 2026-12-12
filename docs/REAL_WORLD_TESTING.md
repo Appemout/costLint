@@ -2,6 +2,8 @@
 
 CostLint's rules are heuristics, so we measured them on real code rather than only on unit tests. This page records how, what we found, what we fixed, and the numbers, including the unflattering ones.
 
+Judged findings from these rounds are kept as an answer key in [benchmark/](../benchmark/README.md), which CI runs on every pull request.
+
 ## Where each rule stands (2026-12-09)
 
 | Rule | Confidence | Latest measurement | Default |
