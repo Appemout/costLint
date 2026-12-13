@@ -600,11 +600,19 @@ def _code_names(nodes: list[ast.AST]):
             yield n.value.value  # model="gemini-2.5-flash"
 
 
+# Engines that run the model in this process and offer an OpenAI-style API
+# (engine.chat.completions.create): no per-token bill.
+IN_PROCESS_ENGINES = {"MLCEngine", "AsyncMLCEngine"}
+
+
 def _is_local_client_call(call: ast.Call) -> bool:
     """A client or chat model built for a local server or a test stub, which has no per-token
     bill: OpenAI(base_url="http://localhost:1234/v1", api_key="lm-studio"),
-    ChatOpenAI(base_url=f"http://127.0.0.1:{port}/v1", ...), or any client whose API key is a
-    visible placeholder such as "local-only" or "ollama-local-no-key"."""
+    ChatOpenAI(base_url=f"http://127.0.0.1:{port}/v1", ...), any client whose API key is a
+    visible placeholder such as "local-only" or "ollama-local-no-key", or an engine that runs
+    the model in this process with an OpenAI-style API (MLCEngine)."""
+    if _full_name(call.func).rsplit(".", 1)[-1] in IN_PROCESS_ENGINES:
+        return True
     key = next((k.value for k in call.keywords if k.arg in CLIENT_KEY_ARGS), None)
     url = next((k.value for k in call.keywords if k.arg in CLIENT_URL_ARGS), None)
     key_text = key.value.strip().lower() if isinstance(key, ast.Constant) and isinstance(key.value, str) else None
@@ -1137,6 +1145,20 @@ class _CostLeakScanner(ast.NodeVisitor):
                     if isinstance(item.context_expr, ast.Call) and _is_local_client_call(item.context_expr) \
                             and isinstance(item.optional_vars, (ast.Name, ast.Attribute)):
                         self.local_clients.add(_full_name(item.optional_vars))
+        # The legacy module-level setup, `openai.api_base = "http://127.0.0.1:8000/v1"` (or
+        # base_url, or a placeholder openai.api_key): openai.ChatCompletion.create(...) and the
+        # other module-level calls in this file go to a local server.
+        self.openai_module_local = False
+        for n in nodes:
+            if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Attribute) \
+                    and isinstance(n.targets[0].value, ast.Name) and n.targets[0].value.id == "openai":
+                attr, value = n.targets[0].attr, n.value
+                if attr in ("api_base", "base_url") and any(m in _leading_text(value) for m in LOCAL_HOST_MARKERS):
+                    self.openai_module_local = True
+                elif attr == "api_key" and isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    key_text = value.value.strip().lower()
+                    if key_text in PLACEHOLDER_KEYS or any(m in key_text for m in PLACEHOLDER_KEY_MARKERS):
+                        self.openai_module_local = True
         # A client that wraps a local one is local too: HeadroomClient(original_client=original).
         wrappers = [n for n in nodes if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)]
         changed = bool(self.local_clients)
@@ -1204,7 +1226,8 @@ class _CostLeakScanner(ast.NodeVisitor):
         # genai.GenerativeModel(name, generation_config={"max_output_tokens": ...}).
         self.model_level_output_limit = any(
             isinstance(n, ast.Call) and _full_name(n.func).endswith("GenerativeModel")
-            and any(k.arg in ("generation_config", "config") or k.arg is None for k in n.keywords)
+            and any(k.arg is None or (k.arg in ("generation_config", "config") and _config_may_set_limit(k.value))
+                    for k in n.keywords)
             for n in nodes
         )
 
@@ -3054,6 +3077,8 @@ class _CostLeakScanner(ast.NodeVisitor):
         agent.client.chat... after `agent = Agent(api_key="local-stub")`, or inline."""
         if not isinstance(node.func, ast.Attribute):
             return False
+        if self.openai_module_local and _full_name(node.func).split(".", 1)[0] == "openai":
+            return True
         receiver = node.func.value
         while isinstance(receiver, ast.Attribute):
             if _full_name(receiver) in self.local_clients:
