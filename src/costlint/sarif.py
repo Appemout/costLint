@@ -21,13 +21,15 @@ INFO_URI = "https://github.com/Appemout/costLint"
 RULES = {
     "CL001": (
         "Unbounded Agent / Tool Retry Loop",
-        "A loop that calls an LLM or agent can run forever: it has no turn/retry limit and either "
-        "no exit or an error handler that retries. Every iteration is billed.",
+        "A loop keeps calling (and billing) an LLM with no turn, attempt, time or budget limit: an "
+        "agent loop that feeds the model's answer or tool results back until the model itself stops, "
+        "a retry on errors or on a failed check of the reply, or a loop with no exit.",
     ),
     "CL002": (
         "Broken Prompt Cache Prefix",
-        "A system prompt built per call has a value that changes on every request (time, ID, random) "
-        "near its start, so the provider's prompt cache can't reuse the prefix.",
+        "A system prompt built per call has a changing value (time, request ID, random, or a per-user "
+        "value) before content the provider could cache (the chat history, or about 1,000 tokens of "
+        "fixed text), so everything after it is billed at the full input price on every call.",
     ),
     "CL003": (
         "Missing Output Token Limit",
