@@ -10,11 +10,32 @@ Judged findings from these rounds are kept as an answer key in [benchmark/](../b
 |---|---|---|---|
 | CL003 missing output limit | medium (was high until round 9) | 51% (23 of 45 decided), blind round 9 with 0.6.0, mostly local test servers and free services; 88% (22 of 25) in round 8; 91 to 95% in rounds 5 and 6 | on |
 | CL002 prompt cache | medium | rebuilt: 64% (7 of 11 decided) on 868 new GitHub files before that round's fixes; 7 of 7 on the frozen test repos | on |
-| CL005 browser MCP | medium | 83% real configurations (25 of 30), targeted GitHub search | on |
+| CL005 browser MCP | medium | 84% (81 of 97 decided) on 380 new GitHub files; 79% (92 of 116) with 0.6.0's rule on the build search | on |
 | CL004 top-tier model for a simple task | medium (was unverified) | rebuilt: 73% (30 of 41 decided) on 1,314 new GitHub files before that round's fixes | on |
 | CL001 runaway loop | low | rebuilt: 80% (55 of 69 decided) on 670 new GitHub files before that round's fixes; the old rule was 0 of 17 in blind rounds 4 to 10 | **off** (turn on with `enable`) |
 
 Most numbers were judged by Claude, not by independent reviewers; rounds 5 and 6 were also labeled by GPT (Cohen's kappa 0.84). The sections below give each measurement, newest first.
+
+## CL005 noise fixes (2026-12-13)
+
+CL005 says a file configures a browser-automation MCP server. That is informational: such servers send page snapshots back to the model at every step, which costs a lot only if the agent just reads pages, and CL005 can't tell that. We kept that claim (per the project owner's choice) and measured how often it is true. The CL005 section of `benchmark/GUIDELINES.md` was rewritten to say what counts as a configuration (launch arguments, an `mcpServers` entry, a binary path, an installer, an app's default settings) and what doesn't (catalogs, allowed-lists, version labels, messages, tests of a parser, Playwright used as a Python library).
+
+**Build search.** 16 code searches for browser MCP packages gave 1,164 files from 885 repos; 0.6.0's CL005 reported 808 of them. Claude agents judged a random sample of 120 reported and 60 silent files (one per repo), without being told which was which: 92 of the 116 decided findings (79%) were configurations, and 13 of the 60 silent files configured a server. Most false alarms were catalogs and marketplaces of servers a user may add (`KNOWN_MCP_SERVERS`, `WELL_KNOWN`, `MCP_MARKET`, preset lists, `build_catalog()`, files named `catalog.py` or `registry.py`) and seeded entries switched off by default. Most misses were a whole command line in one string (`MCPTools(command="npx -y @playwright/mcp@latest")`), a version added in code (`f"@playwright/mcp@{VERSION}"`) or a path to the installed package's `cli.js`. After the fixes, on the same sample: 98 correct, 10 false alarms, 7 misses (not blind). Two variable names were kept out on purpose: apps call their own server table `MCP_SERVER_REGISTRY` or `MCP_SERVER_CATALOG` too, so only function and file names with "catalog" or "registry" count.
+
+**Blind check.** A second search with 14 different queries, skipping every repo seen before, gave 380 files from 335 repos. The new CL005 reported 195. A random sample of 100 reported and 50 silent files was judged without telling the judges which ones CostLint reported:
+
+| | Count |
+|---|---|
+| correct | 81 |
+| false alarm | 16 |
+| unsure | 3 |
+| missed (in the 50 silent) | 4 |
+
+That is 84% of decided findings. The false alarms: three lists named `POPULAR_SERVERS`, `POPULAR_MCP_SERVERS` and `RECOMMENDED_MCP` (fixed: those words now mark a catalog), and one-off cases a single string can't tell apart: lists of repos to research or scan, config validators and comparisons, a `pgrep`/`kill` of stale server processes, container names, a build argument that unpacks the package, an opt-in built-in list, and a heuristic that detects browser servers. The misses: an app's server table named `COMMUNITY_MCP_SERVERS`, skipped by the new catalog-name check; two copies of an example whose launch path is a placeholder (`/path/to/mcp-server-browserbase/stagehand/dist/index.js`); and a TOML config written with `re.sub`. After the fix: 81 correct, 13 false alarms on the same sample (not blind).
+
+**Frozen test repos.** CL005 reports the same 6 files as before (anthropic-quickstarts, camel, agno, two langroid examples, agentscope), all real configurations.
+
+All verdicts were made by Claude, not by people. CL005 stays *medium* confidence.
 
 ## CL004 rebuild (2026-12-13)
 

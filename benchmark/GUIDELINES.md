@@ -105,6 +105,22 @@ likely do just as well, at several times lower price per token.
   that runs the top model on purpose to compare models or as the judge of a benchmark, and code
   whose comments or settings say the top model was chosen after small ones were not good enough.
 
-**CL005: Browser-automation MCP server.** The code configures a browser-automation MCP server
-(Playwright, Puppeteer, Browserbase, ...). Correct if such a server is really configured there; a
-list or catalog of package names is not a configuration.
+**CL005: Browser-automation MCP server.** The code configures or starts a browser-automation MCP
+server (Playwright MCP, Puppeteer MCP, Chrome DevTools MCP, Browserbase, Hyperbrowser, ...) for an
+agent or app to use. The finding is informational: it is **correct** when such a server is really
+set up there, even if the agent also clicks and fills forms (CL005 doesn't claim the browser is
+unneeded).
+- Counts: a server command or package in launch arguments (`npx @playwright/mcp`,
+  `StdioServerParameters(command="npx", args=["@playwright/mcp@latest"])`), an `mcpServers`
+  entry, a URL of a hosted browser MCP server given to an MCP client, a binary path
+  (`node_modules/.bin/playwright-mcp`), or a function that installs or starts the server for the
+  app. Default settings an app offers its users (a default server list that is used when the user
+  doesn't change it) count too.
+- Not a configuration (**false alarm**): a catalog, registry or marketplace listing of servers;
+  an allowed- or blocked-list; a version label, file name or display text; a log, print or error
+  message; documentation or help text; a test of a classifier or parser that receives the name as
+  input; Playwright or Puppeteer used directly as a Python library (no MCP server).
+- If the string is passed on but you can't see whether a server is started from it, use
+  **unsure**.
+- One finding per file: judge the line CL005 points to, and if that line is not a configuration
+  but another line in the same file is, it is still **correct** (the file sets one up).
