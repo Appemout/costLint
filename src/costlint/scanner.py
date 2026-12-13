@@ -3001,6 +3001,12 @@ class _CostLeakScanner(ast.NodeVisitor):
             if parts[-1] in GEMINI_CHAT_FACTORIES:
                 return ("Set the output limit on the model: "
                         "`GenerativeModel(..., generation_config={\"max_output_tokens\": ...})`.")
+            if parts[-1] in COMPLETION_FUNCS and (len(parts) < 2 or parts[-2].lower() != "models"):
+                # The legacy SDKs (google.generativeai, vertexai) call generate_content on a
+                # GenerativeModel object; the new google-genai SDK calls client.models.generate_content.
+                return ("Add an output limit sized to the expected reply: "
+                        "`generate_content(..., generation_config={\"max_output_tokens\": ...})`, "
+                        "or set it once on `GenerativeModel(..., generation_config=...)`.")
             if parts[-1] in COMPLETION_FUNCS or (len(parts) >= 2 and parts[-2].lower() == "chats"):
                 return ("Add an output limit sized to the expected reply: "
                         "`config=types.GenerateContentConfig(max_output_tokens=...)`.")
