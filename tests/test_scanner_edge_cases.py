@@ -179,18 +179,157 @@ class TestCL001:
 # ---------------------------------------------------------------- CL004 (SCN-7)
 
 class TestCL004:
-    def test_short_reasoning_function_with_loop_not_flagged(self):  # SCN-7
-        code = (
-            "def deep_research(q):\n    model = 'claude-opus-5.5'\n"
-            "    for step in range(3):\n        client.messages.create(model=model, max_tokens=5)\n"
-        )
+    def test_short_function_without_simple_task_signs_not_flagged(self):
+        # 0.6.0 flagged every short one-call function; length alone says nothing about the task.
+        code = "def helper(q):\n    return client.messages.create(model='claude-opus-5.5', max_tokens=4096, messages=q)\n"
         assert rules(code, "CL004") == []
 
-    def test_short_single_call_function_flagged(self):
+    def test_small_output_limit_is_a_sign(self):
         code = "def helper(q):\n    return client.messages.create(model='claude-opus-5.5', max_tokens=5)\n"
         found = rules(code, "CL004")
         assert len(found) == 1
         assert found[0].metadata == {"model": "claude-opus-5.5"}
+        assert found[0].facts["Simple task"] == "the output limit is 5 tokens"
+
+    @pytest.mark.parametrize("limit", [300, 1])
+    def test_limit_boundary_flagged(self, limit):
+        code = f"def helper(q):\n    return client.messages.create(model='o3', max_completion_tokens={limit}, messages=q)\n"
+        assert len(rules(code, "CL004")) == 1
+
+    @pytest.mark.parametrize("limit", ["301", "0", "N", "5.0"])
+    def test_limit_not_small_or_unknown_not_flagged(self, limit):
+        code = f"def helper(q):\n    return client.messages.create(model='o3', max_completion_tokens={limit}, messages=q)\n"
+        assert rules(code, "CL004") == []
+
+    def test_limit_in_config_dict(self):
+        code = (
+            "def helper(q):\n    m = genai.GenerativeModel(model_name='gemini-2.5-pro')\n"
+            "    return m.generate_content(q, generation_config={'max_output_tokens': 20})\n"
+        )
+        assert len(rules(code, "CL004")) == 1
+
+    @pytest.mark.parametrize("name", ["classify_ticket", "routeQuery", "get_sentiment", "triage", "tag_post"])
+    def test_name_words_are_signs(self, name):
+        code = f"def {name}(q):\n    return client.messages.create(model='claude-opus-5.5', messages=q)\n"
+        assert len(rules(code, "CL004")) == 1
+
+    @pytest.mark.parametrize("name", ["stage_post", "extract_hints", "summarize", "check", "routes_planner_x"])
+    def test_other_names_are_not_signs(self, name):
+        # "tag" inside "stage" isn't the word tag; extract/summarize/check name hard tasks too.
+        code = f"def {name}(q):\n    return client.messages.create(model='claude-opus-5.5', messages=q)\n"
+        assert rules(code, "CL004") == []
+
+    @pytest.mark.parametrize("prompt", [
+        "Is this spam? Answer yes or no.",
+        "Reply with only the category name.",
+        "Respond with a single word: positive, negative or neutral.",
+        "Give a 1-2 word search keyword.",
+        "Return only the label.",
+    ])
+    def test_short_answer_prompt_is_a_sign(self, prompt):
+        code = (
+            f"PROMPT = {prompt!r}\n"
+            "def ask(q):\n"
+            "    return client.messages.create(model='claude-opus-5.5', system=PROMPT, messages=q)\n"
+        )
+        found = rules(code, "CL004")
+        assert len(found) == 1
+        assert found[0].facts["Simple task"] == "the prompt asks for a one-word, label or yes/no answer"
+
+    @pytest.mark.parametrize("extra", [
+        "Think step by step.", "Explain your answer.", "Write a detailed report.", "Use 500 words.",
+    ])
+    def test_prompt_asking_for_reasoning_or_long_output_not_flagged(self, extra):
+        code = (
+            f"PROMPT = 'Answer yes or no. ' + {extra!r}\n"
+            "def classify(q):\n"
+            f"    p = 'Answer yes or no. {extra}'\n"
+            "    return client.messages.create(model='claude-opus-5.5', max_tokens=5, system=p, messages=q)\n"
+        )
+        assert rules(code, "CL004") == []
+
+    def test_short_answer_words_in_a_long_spec_not_flagged(self):
+        # anthropic-cookbook content_moderation: "yes/no" describes one field of a rule-writing task.
+        spec = "Write the rules as JSON. " * 130 + 'Each field has "judge": a precise yes/no instruction.'
+        code = (
+            f"SPEC = {spec!r}\n"
+            "def compile_rule(q):\n"
+            "    return client.messages.create(model='claude-opus-5.5', max_tokens=8000, system=SPEC, messages=q)\n"
+        )
+        assert len(spec) > 3000
+        assert rules(code, "CL004") == []
+        # The same call with a short prompt is still reported.
+        assert len(rules("SPEC = 'Answer yes/no.'\n" + code.split("\n", 1)[1], "CL004")) == 1
+
+    def test_media_input_not_flagged(self):
+        code = (
+            "def classify(image_b64):\n"
+            "    return client.messages.create(model='claude-opus-5.5', max_tokens=5, messages=image_b64)\n"
+        )
+        assert rules(code, "CL004") == []
+
+    def test_chat_history_not_flagged(self):
+        # A phone agent replying in a conversation: a short limit, but an open task.
+        code = (
+            "def get_ai_response(conversation_history):\n"
+            "    return client.messages.create(model='claude-opus-5.5', max_tokens=200,\n"
+            "                                  messages=conversation_history)\n"
+        )
+        assert rules(code, "CL004") == []
+        assert len(rules(code.replace("conversation_history", "msgs"), "CL004")) == 1
+
+    def test_model_name_without_llm_call_not_flagged(self):
+        # A router's price table: it names o1 but calls no model.
+        code = (
+            "def route_task(q):\n"
+            "    return registry.calculate_cost(model='o1', output_tokens=100)\n"
+        )
+        assert rules(code, "CL004") == []
+
+    def test_agent_with_tools_not_flagged(self):
+        code = "def route(q):\n    return client.messages.create(model='claude-opus-5.5', tools=TOOLS, messages=q)\n"
+        assert rules(code, "CL004") == []
+
+    @pytest.mark.parametrize("name", ["test_classify", "evaluate_router", "classify_baseline", "judge_label"])
+    def test_test_and_eval_functions_not_flagged(self, name):
+        code = f"def {name}(q):\n    return client.messages.create(model='claude-opus-5.5', max_tokens=5, messages=q)\n"
+        assert rules(code, "CL004") == []
+
+    @pytest.mark.parametrize("path", ["evals/router.py", "benchmark/run.py", "src/bench_models.py"])
+    def test_eval_paths_not_flagged(self, path):
+        code = "def classify(q):\n    return client.messages.create(model='claude-opus-5.5', max_tokens=5, messages=q)\n"
+        assert [f for f in scan_source(code, path) if f.rule_id == "CL004"] == []
+
+    def test_module_level_script_flagged(self):
+        code = (
+            "import anthropic\nclient = anthropic.Anthropic()\n"
+            "r = client.messages.create(model='claude-opus-5.5', max_tokens=10,\n"
+            "    messages=[{'role': 'user', 'content': 'Is this positive? Answer yes or no.'}])\n"
+        )
+        found = rules(code, "CL004")
+        assert len(found) == 1 and found[0].line_number == 3
+        assert "This code uses a top-tier model" in found[0].explanation
+
+    @pytest.mark.parametrize("arg", ["model_name", "model_id"])
+    def test_other_model_argument_names(self, arg):
+        code = f"def classify(q):\n    llm = ChatAnthropic({arg}='claude-opus-5.5')\n    return llm.invoke(q)\n"
+        assert len(rules(code, "CL004")) == 1
+
+    def test_image_generation_model_not_flagged(self):
+        code = "def classify(q):\n    return client.models.generate_content(model='gemini-3-pro-image-preview', contents=q)\n"
+        assert rules(code, "CL004") == []
+
+    @pytest.mark.parametrize("model", ["gemini-2.5-pro", "gemini-1.5-pro-latest", "models/gemini-3-pro-preview",
+                                       "gemini-3.1-pro-preview", "o3-pro", "gpt-5-pro"])
+    def test_new_top_tier_models(self, model):
+        code = f"def classify(q):\n    return client.models.generate_content(model='{model}', contents=q)\n"
+        assert len(rules(code, "CL004")) == 1
+
+    @pytest.mark.parametrize("model", ["gemini-pro", "gemini-1.0-pro", "gemini-2.5-flash", "claude-sonnet-5",
+                                       "gpt-5", "o3-mini", "mistral-large-pro"])
+    def test_mid_and_small_tiers_not_flagged(self, model):
+        code = f"def classify(q):\n    return client.models.generate_content(model='{model}', contents=q)\n"
+        assert rules(code, "CL004") == []
 
     @pytest.mark.parametrize("model", ["gpt-4o", "o1-mini", "gpt-4o-mini", "claude-haiku-4.5", "gpt-4o-2024-08-06"])
     def test_non_flagship_models(self, model):  # SCN-7

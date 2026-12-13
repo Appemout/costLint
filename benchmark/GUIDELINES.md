@@ -83,9 +83,27 @@ model object carrying one in the code, and no forwarded parameters that likely c
 problem if the call isn't a generation request, is a mock or fake, goes to a local model server
 (Ollama, localhost, vLLM, LM Studio) or a free service, or generates only images or audio.
 
-**CL004: Flagship model for a lightweight task.** An expensive top-tier model (Opus, o1/o3, GPT
-pro tiers, Gemini Ultra, ...) is used for a simple task (classification, routing, short
-extraction) where a small model would likely do.
+**CL004: Top-tier model for a simple task.** A provider's most expensive tier is used for a
+simple task where its small tier (Haiku, a `-mini`/`-nano` model, Gemini Flash / Flash-Lite) would
+likely do just as well, at several times lower price per token.
+- **Top-tier models**: Claude Opus (also Fable / Mythos), OpenAI o1 / o3 (not `-mini`), `o1-pro` /
+  `o3-pro`, `gpt-4.5`, `gpt-*-pro`, Gemini Pro from 1.5 on (`gemini-1.5-pro`, `gemini-2.5-pro`,
+  `gemini-3-pro`...) and Gemini Ultra. Mid tiers (Claude Sonnet, GPT-4o, plain GPT-4.1 / GPT-5)
+  don't count.
+- **Simple task**: the call produces something short and checkable from text it is given: a label
+  or category, a yes/no, a score, routing to one of a few options, a few fields extracted into a
+  fixed format, tags or keywords, a title, a one-line or short summary of a short text, a short
+  rewrite or translation of a short text, or a format conversion.
+- **Not simple** (the top model is a reasonable choice): writing or fixing code, multi-step
+  reasoning or math, planning, an agent that uses tools, long or open-ended writing (reports,
+  stories, long answers), reading long documents or images with judgment, research, the
+  conversation of a chatbot whose questions can be anything, or a call whose task can't be seen.
+- A call is **correct** for CL004 only if the model it uses is a top-tier model you can see in the
+  code (or a value set in the same file) *and* the task is simple. If the model comes from a
+  variable you can't trace, or the task depends on input you can't see, use **unsure**.
+- Not a problem: test code, mocks, price tables and model lists (no call is made), evaluation code
+  that runs the top model on purpose to compare models or as the judge of a benchmark, and code
+  whose comments or settings say the top model was chosen after small ones were not good enough.
 
 **CL005: Browser-automation MCP server.** The code configures a browser-automation MCP server
 (Playwright, Puppeteer, Browserbase, ...). Correct if such a server is really configured there; a

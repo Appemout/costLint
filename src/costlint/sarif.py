@@ -35,9 +35,10 @@ RULES = {
         "costly) each reply is, up to its maximum.",
     ),
     "CL004": (
-        "Over-Provisioned Flagship Model in Lightweight Function",
-        "A flagship model is used in a short or simple function (classify, route, extract, ...) "
-        "where a smaller model may do.",
+        "Top-Tier Model for a Simple Task",
+        "A provider's most expensive model is used where the code shows a simple task (a "
+        "classify/route name, a prompt asking for one label or yes/no, or a small output limit), "
+        "so a small model may do.",
     ),
     "CL005": (
         "Stateful Browser MCP Server",

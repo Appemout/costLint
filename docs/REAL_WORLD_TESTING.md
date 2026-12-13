@@ -4,17 +4,49 @@ CostLint's rules are heuristics, so we measured them on real code rather than on
 
 Judged findings from these rounds are kept as an answer key in [benchmark/](../benchmark/README.md), which CI runs on every pull request.
 
-## Where each rule stands (2026-12-12)
+## Where each rule stands (2026-12-13)
 
 | Rule | Confidence | Latest measurement | Default |
 |---|---|---|---|
 | CL003 missing output limit | medium (was high until round 9) | 51% (23 of 45 decided), blind round 9 with 0.6.0, mostly local test servers and free services; 88% (22 of 25) in round 8; 91 to 95% in rounds 5 and 6 | on |
 | CL002 prompt cache | medium | rebuilt: 64% (7 of 11 decided) on 868 new GitHub files before that round's fixes; 7 of 7 on the frozen test repos | on |
 | CL005 browser MCP | medium | 83% real configurations (25 of 30), targeted GitHub search | on |
-| CL004 flagship model | unverified | one real-world finding so far | on |
+| CL004 top-tier model for a simple task | medium (was unverified) | rebuilt: 73% (30 of 41 decided) on 1,314 new GitHub files before that round's fixes | on |
 | CL001 runaway loop | low | rebuilt: 80% (55 of 69 decided) on 670 new GitHub files before that round's fixes; the old rule was 0 of 17 in blind rounds 4 to 10 | **off** (turn on with `enable`) |
 
 Most numbers were judged by Claude, not by independent reviewers; rounds 5 and 6 were also labeled by GPT (Cohen's kappa 0.84). The sections below give each measurement, newest first.
+
+## CL004 rebuild (2026-12-13)
+
+The old CL004 reported a top-tier model in a function whose name contained a hint word as a substring (`tag` in `stage`, `check`, `extract`) or that was short (≤15 lines) with one LLM call and no loop. Length says nothing about the task, and in 0.5.0's search it found no real cost problem. The rebuilt rule needs a sign in the code that the task is simple: a classify/route/triage/tag/label/sentiment/intent word in the function name, a prompt asking for one word, a label or yes/no, or an output limit of 300 tokens or less. It stays silent when the prompt also asks for reasoning or long output, or when the call gets media, tools or the chat history, in tests and in evaluation, benchmark and model-comparison code.
+
+It was built from 672 GitHub files (596 repos) found by 16 code searches for top-tier models (Opus, o1/o3, GPT-4.5, GPT-5 Pro, Gemini 1.5/2.5/3 Pro) next to simple-task words. Claude agents judged all 351 top-model calls in them (one per function) against the CL004 section of `benchmark/GUIDELINES.md`, which was rewritten for the new rule, and noted which signs each had. What that showed:
+- a prompt asking for one label or yes/no was the best sign (35 simple calls, 8 not);
+- a JSON prompt was not a sign (16 simple, 48 not): complex tasks return JSON too;
+- the name word `extract` was never on a simple task (5 of 5 complex or unclear), so it was dropped;
+- many "not a problem" calls were benchmark or evaluation code running the top model on purpose.
+
+**Blind check.** A second GitHub search with 18 different queries, skipping every repo seen before, gave 1,314 files from 1,190 repos with 405 top-model calls. All 405 were judged without telling the judges which ones CostLint reported. The rebuilt CL004 reported 44:
+
+| | Count |
+|---|---|
+| correct | 30 |
+| not a simple task | 7 |
+| not a problem (research or tests of the model itself, a price table) | 4 |
+| unsure | 3 |
+
+That is 73% of decided findings. It is strict on purpose: the judges found 87 simple-task calls, and it reported 30 of them. The misses mostly have no sign in the code (a simple prompt with no limit and a generic function name), call the model through a wrapper CostLint doesn't know, or send an image. I read each wrong finding in the code:
+- three open chatbots with a small output limit (200 to 300 tokens); one of them is sent the chat history (`messages=conversation_history`) and is now skipped; the other two send one user message, which looks the same as a simple task from the code;
+- two functions named `triage` that do security or root-cause analysis, and one whose prompts are in another file (unsure); six other `triage` functions were simple;
+- a function that writes SQL, whose prompt also asks for a yes/no answer;
+- a `classify` function that checks facts against search results;
+- research code that studies Opus's own behaviour (three calls), and a price table naming `o1` with no LLM call (now skipped).
+
+After the fixes, on the same files: 29 correct, 8 wrong, 3 unsure (not blind; one correct finding was lost, a call made through a custom `session.create()`).
+
+**Frozen test repos.** Neither the old nor the new CL004 reports anything there. While building the rule it reported two lines there, both judged false alarms and fixed: an Opus prompt-caching demo in swarms (`max_tokens=64` to keep the demo cheap; the agent's `run()` isn't a known LLM call, so it is now skipped) and a rule-writing prompt in anthropic-cookbook whose prompt text (about 4,500 characters) mentions a "yes/no" field (short-answer words now count only in prompts up to 3,000 characters).
+
+All verdicts were made by Claude, not by people. CL004 goes from *unverified* to *medium* confidence: usually right in review, but under 90%.
 
 ## CL001 rebuild (2026-12-12)
 
