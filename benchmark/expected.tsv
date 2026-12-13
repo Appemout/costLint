@@ -484,7 +484,6 @@ im-abdulmannan/zara	agent.py	271	CL003
 im-abdulmannan/zara	agent.py	374	CL002
 im-abdulmannan/zara	agent.py	407	CL003
 interstellarninja/MeeseeksAI	src/agents.py	61	CL002
-irajmanandhar/jarvis	brain.py	36	CL002
 itousouta15/AI-Web-Explorer	main.py	39	CL003
 jacobkuzmits/bootdev-ai-agent	main.py	57	CL003
 jaskiratkalra26/Augle-AI-Assignment	llm_audit.py	423	CL001
@@ -529,7 +528,6 @@ lithid/py-agent	main.py	53	CL003
 livekit/agents	.github/release_notes.py	74	CL003
 longyunfeigu/learn-hermes-agent	agents/s09_permission_system.py	1029	CL003
 lucamouchel/Logical-Fallacies	src/utils.py	23	CL001
-lucifer046/Hybrid-LLM-Desktop-Assistant	Backend/Chatbot.py	177	CL002
 marcelo-earth/generative-manim	api/routes/chat_generation.py	565	CL001
 marcelo-earth/generative-manim	api/routes/chat_generation.py	708	CL003
 mattngyn/canvas-co-pilot	main.py	248	CL003
@@ -670,7 +668,6 @@ thisisvaishnav/Notion-brain	app/main.py	244	CL003
 truera/trulens	benchmarks/run_benchmark.py	114	CL003
 truera/trulens	benchmarks/run_benchmark_oss.py	106	CL003
 truera/trulens	examples/experimental/EDD/src/rag_loop/rag.py	91	CL003
-tysonchamp/Small-AI-Agent	_legacy/monitor.py	342	CL002
 unclecode/crawl4ai	crawl4ai/cli.py	88	CL003
 unclecode/crawl4ai	docs/examples/url_seeder/bbc_sport_research_assistant.py	189	CL003
 unclecode/crawl4ai	docs/examples/url_seeder/bbc_sport_research_assistant.py	427	CL003
