@@ -1,0 +1,59 @@
+name: Report a wrong warning
+description: CostLint warned about code that has no cost problem (a false alarm).
+title: "[False alarm] CLxxx: "
+labels: ["false alarm"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Every report is checked, fixed if it's a real mistake, and added to the answer key in `benchmark/` so it can't come back.
+
+        **Please don't paste secrets or private code.** A small made-up snippet that shows the same pattern is perfect.
+  - type: dropdown
+    id: rule
+    attributes:
+      label: Rule
+      options:
+        - CL001 runaway loop
+        - CL002 prompt cache
+        - CL003 missing output limit
+        - CL004 top-tier model for a simple task
+        - CL005 browser MCP
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: CostLint version
+      description: Output of `costlint --version`
+      placeholder: costlint 0.7.0
+    validations:
+      required: true
+  - type: textarea
+    id: code
+    attributes:
+      label: Code that was flagged
+      description: The reported line and the code it depends on (where the client, model or limit is set).
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: The warning CostLint printed
+      description: Copy the finding's block from the output (Why, Call, Model, Output limit, Fix).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why is it wrong?
+      description: For example "the limit is set in config.yaml", "this is a local Ollama server", "this function is a test stub".
+    validations:
+      required: true
+  - type: input
+    id: sdk
+    attributes:
+      label: LLM SDK or framework
+      placeholder: openai 2.x, anthropic, google-genai, LangChain, LiteLLM, ...

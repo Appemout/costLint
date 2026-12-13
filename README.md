@@ -118,6 +118,8 @@ while True:  # costlint: ignore[CL001]  -- paced by the job scheduler
 
 `# costlint: ignore` without a rule list silences every rule on that line.
 
+Is a warning wrong, or did CostLint miss a real problem? Please [report a wrong warning](https://github.com/Appemout/costLint/issues/new?template=wrong-warning.yml) or [a missed problem](https://github.com/Appemout/costLint/issues/new?template=missed-problem.yml) (a small made-up snippet is enough). Each confirmed report is fixed and added to the answer key in `benchmark/`, so it can't come back.
+
 Project settings go in `pyproject.toml`. CostLint uses the nearest one (from the current directory upwards) that has a `[tool.costlint]` table, or the file passed with `--config`:
 
 ```toml

@@ -54,6 +54,8 @@
 
   Still missed: a limit added only when an environment setting is on, and a dict set in a parent class (PDFMathTranslate). On the frozen test repos CL003 now reports 700 lines instead of 686: all 14 new ones are calls with a visible request dict and no limit, judged correct by Claude. In the answer key, 4 new findings: 3 correct, 1 false alarm (a free LLM service).
 
+- **Issue forms for wrong warnings and missed problems.** "Report a wrong warning" and "Report a missed problem" ask for the rule, the version, a code snippet and why; the README links to them.
+
 - **An answer key in the repo** (`benchmark/`): 1,271 judged lines from open-source repos (309 at first, plus 232 CL001 loops, 172 CL002 system prompts, 231 CL004 top-model calls and 323 CL005 files from the rebuilds' GitHub searches and the frozen test repos, and 4 CL003 calls newly reported after the CL003 fixes), each pinned to a commit and judged (10 rows of each of rounds 8 to 10 by a person, the rest by Claude, or by Claude and GPT together). `python benchmark/run.py` downloads just those files, scans them in about 20 seconds and prints each rule's precision on them. A new CI job fails when what CostLint reports there changes, until `benchmark/expected.tsv` is updated in the same pull request, so every gained or lost finding is visible in review. It measures regressions, not real-world accuracy: blind rounds still do that.
 
 **Changed**

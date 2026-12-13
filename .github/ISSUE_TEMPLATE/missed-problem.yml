@@ -1,0 +1,50 @@
+name: Report a missed problem
+description: CostLint said nothing about code that wastes LLM money.
+title: "[Missed] CLxxx: "
+labels: ["missed problem"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks! Missed problems help as much as false alarms.
+
+        **Please don't paste secrets or private code.** A small made-up snippet that shows the same pattern is perfect.
+  - type: dropdown
+    id: rule
+    attributes:
+      label: Which rule should have caught it?
+      options:
+        - CL001 runaway loop
+        - CL002 prompt cache
+        - CL003 missing output limit
+        - CL004 top-tier model for a simple task
+        - CL005 browser MCP
+        - Not sure / a new kind of problem
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: CostLint version
+      description: Output of `costlint --version`
+      placeholder: costlint 0.7.0
+    validations:
+      required: true
+  - type: textarea
+    id: code
+    attributes:
+      label: Code that should have been flagged
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why does it cost money?
+    validations:
+      required: true
+  - type: input
+    id: sdk
+    attributes:
+      label: LLM SDK or framework
+      placeholder: openai 2.x, anthropic, google-genai, LangChain, LiteLLM, ...
