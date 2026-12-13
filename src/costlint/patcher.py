@@ -45,8 +45,8 @@ FIX_TEMPLATES = {
         "4096-16384) for documents, translations or code. If unsure, choose the larger value."
     ),
     "CL004": (
-        "`{model}` is a flagship model used for a lightweight task. Replace it with the "
-        "lightweight model `{replacement}`."
+        "`{model}` is a top-tier model used for a simple task. Replace it with the "
+        "provider's small-tier model `{replacement}`."
     ),
     "CL005": (
         "a browser-automation MCP server is configured. Only if the code just reads pages "
