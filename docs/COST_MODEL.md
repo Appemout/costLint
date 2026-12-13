@@ -26,9 +26,9 @@ Each finding lists **facts read from the code**, which anyone can check by openi
 | Rule | Facts |
 |---|---|
 | CL001 | the loop header (`while True`), the LLM call inside it and its line, how the loop can exit, the turn/retry limit (none) |
-| CL002 | the value that changes on every call (`datetime.now()`), its position in the prompt, and how much fixed text the file shows in that prompt |
+| CL002 | the changing value (`datetime.now()`, `user_id`), whether it changes on every request or per user or conversation, and the cacheable content after it (the chat history, and how much fixed text the file shows) |
 | CL003 | the call (`client.chat.completions.create()`), the model if the file shows it, the output limit (none) |
-| CL004 | the model, and the size of the function that uses it |
+| CL004 | the model, and the signs in the code that the task is simple (a function name such as `classify`, a prompt asking for one word or yes/no, an output limit of 300 tokens or less) |
 | CL005 | the browser MCP server package |
 
 Token counts are approximate: characters ÷ 4, a common rule of thumb for English text. They are labelled as such.
