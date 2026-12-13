@@ -145,6 +145,7 @@ Fosowl/agenticSeek	sources/llm_provider.py	294	CL003
 Fosowl/agenticSeek	sources/llm_provider.py	357	CL003
 Fosowl/agenticSeek	sources/llm_provider.py	381	CL003
 Fosowl/agenticSeek	sources/llm_provider.py	437	CL003
+Fosowl/agenticSeek	sources/llm_provider.py	487	CL003
 GSCrawley/digital_products_generator	digital_products_system.py	132	CL005
 GobbyAI/gobby	src/gobby/mcp_proxy/bundled.py	16	CL005
 GoogleCloudPlatform/generative-ai	agents/invoice-processing/eval/eval.py	609	CL003
@@ -313,6 +314,7 @@ OthersideAI/self-operating-computer	operate/models/apis.py	352	CL003
 OthersideAI/self-operating-computer	operate/models/apis.py	463	CL003
 OthersideAI/self-operating-computer	operate/models/apis.py	571	CL003
 OthersideAI/self-operating-computer	operate/models/apis.py	693	CL003
+PDFMathTranslate/PDFMathTranslate	pdf2zh/translator.py	535	CL003
 PKQ1688/autoGUI	base_model.py	12	CL005
 PadoHan/Sinya---AI	core/config.py	184	CL005
 Papr-ai/memory-opensource	services/message_analysis.py	171	CL003
@@ -581,6 +583,7 @@ bojieli/ai-agent-book	chapter4/multimodal-agent/agent.py	592	CL003
 bojieli/ai-agent-book	chapter4/multimodal-agent/agent.py	713	CL003
 bojieli/ai-agent-book	chapter4/multimodal-agent/agent.py	790	CL003
 bojieli/ai-agent-book	chapter4/multimodal-agent/agent.py	835	CL003
+bojieli/ai-agent-book	chapter4/multimodal-agent/agent.py	1013	CL003
 bojieli/ai-agent-book	chapter5/paper-to-video/demo.py	281	CL003
 bojieli/ai-agent-book	chapter7/agent-cost-analysis/agent.py	209	CL002
 bojieli/ai-agent-book	chapter9/browser-use-rpa/browser-use/browser_use/llm/groq/chat.py	151	CL003
@@ -683,6 +686,8 @@ fetchai/innovation-lab-examples	duffel-agent/tools/openai_client.py	692	CL003
 fnusatvik07/autonomous-coding-ralph-loop	ralph/providers/claude_sdk.py	185	CL005
 forrestcai35/ApplyAgent	src/applyagent/apply/backend.py	41	CL005
 foylaou/nkust-ai-agent	src/lib/LiteLLMChatWrapper.py	80	CL001
+foylaou/nkust-ai-agent	src/lib/LiteLLMChatWrapper.py	82	CL003
+foylaou/nkust-ai-agent	src/lib/LiteLLMChatWrapper.py	127	CL003
 frank2033/weather-agent	agent.py	68	CL001
 frank2033/weather-agent	agent.py	69	CL003
 fujinxiang/LangChain-MCP-Demo	utils/mcp_browser_tools.py	34	CL005
@@ -897,6 +902,7 @@ openai/openai-cookbook	examples/partners/model_selection_guide/agent_utils.py	20
 openai/openai-python	examples/bedrock.py	12	CL003
 openai/openai-python	examples/demo.py	11	CL003
 openai/openai-python	examples/demo.py	24	CL003
+openai/openai-python	examples/demo.py	43	CL003
 openai/openai-python	examples/responses/multi_agent_streaming.py	18	CL003
 openai/openai-python	examples/streaming.py	15	CL003
 openai/openai-python	examples/streaming.py	38	CL003
@@ -1107,6 +1113,7 @@ vect-maker/hsk-vocabulary	gemini.py	23	CL003
 vect-maker/hsk-vocabulary	gemini.py	60	CL003
 vero-code/spatial-engine	src/main.py	24	CL003
 victimnn/resumirPdf	index.py	16	CL003
+vihannmogurum/clinic-agent	llm.py	96	CL003
 vinaykumarsrinivas1980-blip/robo-assisant	llm.py	109	CL002
 vinaykumarsrinivas1980-blip/up-robo	llm.py	109	CL002
 vincentchauau/Scraper	backend/agents.py	162	CL005
