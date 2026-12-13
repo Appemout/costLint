@@ -52,7 +52,7 @@ RULES = {
 LEVELS = {"high": "error", "medium": "warning", "low": "note"}
 # SARIF's rule "precision" property: very-high, high, medium, low.
 SARIF_PRECISION = {"high": "high", "medium": "medium", "low": "low", "unverified": "low"}
-SEVERITY_OF_RULE = {"CL001": "high", "CL002": "high", "CL003": "medium", "CL004": "medium", "CL005": "low"}
+SEVERITY_OF_RULE = {"CL001": "high", "CL002": "medium", "CL003": "medium", "CL004": "medium", "CL005": "low"}
 
 
 def to_sarif(findings: list[Finding], repo_path: Callable[[Finding], str]) -> dict:

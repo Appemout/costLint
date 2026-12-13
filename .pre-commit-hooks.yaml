@@ -2,12 +2,13 @@
 #
 #   repos:
 #     - repo: https://github.com/Appemout/costLint
-#       rev: v0.6.0
+#       rev: v0.7.0
 #       hooks:
 #         - id: costlint
 #
 # pre-commit passes the staged Python files. By default the commit is blocked only by
-# high-severity findings; set `args: []` to report without blocking. [tool.costlint]
+# high-severity findings (CL001, which is off by default); set `args: [--fail-on, medium]`
+# to block medium findings too, or `args: []` to report without blocking. [tool.costlint]
 # settings (exclude, ignore, baseline) in pyproject.toml apply.
 - id: costlint
   name: CostLint
@@ -15,7 +16,7 @@
   entry: costlint scan
   args: [--fail-on-high]
   # Show findings even when the hook passes (pre-commit hides a passing hook's output),
-  # so medium-severity findings such as CL003 are seen at commit time.
+  # so medium-severity findings such as CL002 and CL003 are seen at commit time.
   verbose: true
   language: python
   types: [python]

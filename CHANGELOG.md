@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-13)
+
+Rebuilt CL001, CL002 and CL004 rules, fewer CL003 false alarms (81% correct in blind round 11, up from about half in round 9), a new `--fail-on LEVEL` option, and CL002 lowered to *medium* severity. **Upgrade note:** CL002 no longer fails `--fail-on-high` or the GitHub Action by default. Since CL001 (the only *high* rule) is off by default, the default settings now report findings without failing. Use `--fail-on medium` or the action's `fail-on: medium` to fail on CL002, CL003 and CL004 findings.
 
 **New**
+- **`--fail-on LEVEL`** (`high`, `medium` or `low`) fails the scan on findings of that severity or higher; `--fail-on-high` is the same as `--fail-on high`. The GitHub Action has a matching `fail-on` input (default `high`) and a new `blocking-findings` output. Low-confidence rules (CL001) still don't block unless `--strict`.
 - **CL001 rebuilt.** Before, it was wrong on all 17 of its findings in blind rounds 4 to 10. It now looks for three shapes of loop that keep calling (and billing) an LLM:
   - **agent loops with no turn limit** (new): the model's answer or tool results are fed back and the LLM is called again until the model itself stops asking for tools (`while True` / `while resp.stop_reason == "tool_use"` / `while not done`, a `responses.create` or LangChain `invoke()` loop, OpenAI Agents `Runner.run`, Swarm `client.run`, Gemini chat sessions);
   - **retry forever**: an error handler, or a failed check of the reply (`if not valid: continue`), sends the call again with no attempt limit;
@@ -60,7 +63,8 @@
 
 **Changed**
 - **Scans are faster**: each file's syntax tree is walked once instead of once per check (about 15 times). On a repo of 1,852 Python files a scan took about 21 s instead of 30 to 42 s with 0.6.0; findings are unchanged.
-- **CL003's confidence is now *medium* (was *high*).** *High* means at least 90% correct in blind reviews; in blind round 9, 0.6.0 was right on 23 of 45 decided CL003 findings. The fixes below remove most of those false alarms, but they were made from the same findings, so CL003 stays *medium* until a new blind round confirms them. Medium findings still block `--fail-on-high` and the GitHub Action, as before; in SARIF, CL003's `precision` is now `medium`.
+- **CL002's severity is now *medium* (was *high*).** On new code the rebuilt CL002 was right on 7 of 11 decided findings (64%), too few to block merges by default. It no longer fails `--fail-on-high`, the pre-commit hook or the GitHub Action unless you set `--fail-on medium` / `fail-on: medium`. In SARIF its level is now `warning`.
+- **CL003's confidence is now *medium* (was *high*).** *High* means at least 90% correct in blind reviews; in blind round 9, 0.6.0 was right on 23 of 45 decided CL003 findings. After the fixes below, blind round 11 measured 25 of 31 (81%), so CL003 stays *medium*. Its severity was already *medium*, so this doesn't change what blocks; in SARIF, CL003's `precision` is now `medium`.
 
 **Fixed**
 
@@ -71,6 +75,8 @@ From blind round 9 (20 new repos; with 0.6.0, about half of the CL003 findings c
   - image-generation models such as `gemini-3-pro-image-preview` and `imagen-*`, billed per image.
 - **CL003** no longer flags a call whose limit travels in `extra_body=self.model_kwargs` (or another `*_kwargs`/`*_params` bundle), or in `extra_body={"max_tokens": ...}`.
 - **CL003** no longer mistakes non-LLM calls for LLM calls: a bare `messages.create(payload)` (a database collection such as PocketBase), and a project's own `generate_content()` method in a file whose code doesn't use Google's SDKs (imports, names and `model="gemini-..."` count; comments and docstrings don't).
+
+Other fixes:
 - **SARIF rule descriptions match the rebuilt rules.** GitHub code scanning showed CL001 as only "no exit or a retrying error handler" (now also agent loops with no turn limit) and CL002 as a changing value "near its start" (now: before the chat history or cacheable fixed text, including per-user values). The `--fix` instructions for CL004 now say "top-tier model for a simple task".
 - **CL003's fix advice for the legacy Gemini SDKs** (`google.generativeai`, `vertexai`) now says to pass `generation_config={"max_output_tokens": ...}` to `generate_content()` or set it on `GenerativeModel(...)`. It used to suggest `config=types.GenerateContentConfig(...)`, which only the new `google-genai` SDK accepts (`client.models.generate_content`).
 - **CL002** judges each branch of `a if cond else b` on its own, so a stored per-workspace text looked up by ID is no longer reported as a value that changes on every call.
