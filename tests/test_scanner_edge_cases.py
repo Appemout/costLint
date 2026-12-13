@@ -371,6 +371,69 @@ class TestCL005:
         code = 'args = ["@modelcontextprotocol/server-fetch"]\n'
         assert rules(code, "CL005") == []
 
+    @pytest.mark.parametrize("command", [
+        "npx -y @playwright/mcp@latest --headless",       # agno MCPTools(command=...)
+        "npx -y @browsermcp/mcp@0.1.3",                   # a default setting
+        "npx.cmd @playwright/mcp",
+        "/usr/local/bin/node node_modules/@playwright/mcp/cli.js",
+    ])
+    def test_whole_command_line(self, command):
+        found = rules(f"tools = MCPTools(command={command!r})\n", "CL005")
+        assert len(found) == 1
+        assert found[0].facts == {"Server": command}
+
+    @pytest.mark.parametrize("text", [
+        "npx @playwright/mcp@latest --help",               # checks that it's installed
+        "npx @playwright/mcp --version",
+        "   npx @playwright/mcp --port 8931",               # part of a printed message
+        "Run npx @playwright/mcp to start the browser",     # a sentence
+        "pip install @playwright/mcp",                      # not a launcher
+    ])
+    def test_command_like_text_not_flagged(self, text):
+        assert rules(f"x = {text!r}\n", "CL005") == []
+
+    @pytest.mark.parametrize("code", [
+        'args = ["-y", f"@playwright/mcp@{MCP_VERSION}"]\n',
+        "args = ['-y', 'chrome-devtools-mcp@' + version]\n",
+        "cli = cache / 'node_modules/@playwright/mcp/cli.js'\n",
+        "found = glob('*/node_modules/@playwright/mcp/cli.js')\n",
+    ])
+    def test_version_added_in_code_or_installed_path(self, code):
+        assert len(rules(code, "CL005")) == 1
+
+    def test_installed_path_to_other_files_not_flagged(self):
+        assert rules("doc = 'node_modules/@playwright/mcp/README.md'\n", "CL005") == []
+
+    @pytest.mark.parametrize("code", [
+        'KNOWN_SERVERS = [{"name": "browser", "command": "npx", "args": ["@playwright/mcp"]}]\n',
+        'MCP_MARKET = {"browser": {"args": ["@playwright/mcp"]}}\n',
+        'PRESETS = [{"args": ["chrome-devtools-mcp@latest"]}]\n',
+        'POPULAR_SERVERS = {"browser": {"args": ["-y", "@playwright/mcp"]}}\n',
+        'RECOMMENDED_MCP = [{"command": "npx -y @playwright/mcp@latest"}]\n',
+        'def build_catalog():\n    return [{"args": ["@playwright/mcp"]}]\n',
+        'SEED = [{"name": "puppeteer", "args": ["@modelcontextprotocol/server-puppeteer"], "enabled": False}]\n',
+        'TOOL = {"command": "npx chrome-devtools-mcp@latest", "status": "disabled"}\n',
+    ])
+    def test_catalogs_and_switched_off_entries_not_flagged(self, code):
+        assert rules(code, "CL005") == []
+
+    @pytest.mark.parametrize("code", [
+        # An app's own server table, started at run time: not a catalog.
+        'MCP_SERVER_REGISTRY = {"browser": {"args": ["@playwright/mcp"]}}\n',
+        'MCP_SERVER_CATALOG = {"browser": {"args": ["puppeteer-mcp-server"]}}\n',
+        'class Catalog:\n    ARGS = ["@playwright/mcp"]\n',
+        'SERVER = {"args": ["@playwright/mcp"], "enabled": True}\n',
+    ])
+    def test_server_tables_still_flagged(self, code):
+        assert len(rules(code, "CL005")) == 1
+
+    @pytest.mark.parametrize("path", ["src/mcp_catalog.py", "app/registry/servers.py", "marketplace.py",
+                                      "webui/mcp_presets_api.py"])
+    def test_catalog_modules_not_flagged(self, path):
+        code = 'SERVERS = {"browser": {"args": ["@playwright/mcp"]}}\n'
+        assert [f for f in scan_source(code, path) if f.rule_id == "CL005"] == []
+        assert len([f for f in scan_source(code, "app/agent.py") if f.rule_id == "CL005"]) == 1
+
 
 # ---------------------------------------------------------------- shared file iteration (CLI-3)
 

@@ -409,6 +409,19 @@ BROWSER_MCP_TOKENS = (
 )
 # File names that hold data about a server (fixtures, docs), never the server itself.
 _DATA_FILE_SUFFIXES = (".json", ".md", ".yaml", ".yml", ".txt", ".log", ".csv", ".html", ".png")
+# Commands that start a package: "npx -y @playwright/mcp@latest", "node .../cli.js".
+MCP_LAUNCHERS = {"npx", "bunx", "pnpx", "uvx", "node", "npm", "pnpm", "yarn", "bun", "deno", "docker"}
+# Names of catalogs, registries and marketplaces that list servers a user may add, rather than
+# configure one: `KNOWN_SERVERS = [...]`, `def build_catalog()`, `MCP_MARKET = {...}`.
+# "catalog" and "registry" only in function and file names: an app's own server table is often
+# called MCP_SERVER_REGISTRY or MCP_SERVER_CATALOG too.
+MCP_CATALOG_WORDS = {
+    "market", "marketplace", "preset", "presets", "template", "templates", "known", "supported",
+    "community", "popular", "recommended", "suggested",
+}
+MCP_CATALOG_FUNCTION_WORDS = MCP_CATALOG_WORDS | {"catalog", "catalogue", "registry"}
+# File and folder names of catalog modules (not "template": project templates hold real configs).
+MCP_CATALOG_PATH_WORDS = {"catalog", "catalogue", "registry", "market", "marketplace", "presets"}
 # A package/command-shaped string: optional @scope/, name, optional @version.
 _PACKAGE_LIKE = re.compile(r"^(@[a-z0-9][\w.-]*/)?[a-z0-9][\w./-]*(@[\w.^~-]+)?$")
 
@@ -618,6 +631,21 @@ def _is_mcp_package(value: object) -> bool:
     return "mcp" in set(re.split(r"[@/._:-]+", v)) or "modelcontextprotocol" in v
 
 
+def _is_switched_off(node: ast.Dict) -> bool:
+    """A config entry that is off until a user turns it on: {"enabled": False} or {"status": "disabled"}."""
+    for k, v in zip(node.keys, node.values):
+        if not (isinstance(k, ast.Constant) and isinstance(k.value, str) and isinstance(v, ast.Constant)):
+            continue
+        key = k.value.lower()
+        if key in ("enabled", "is_enabled", "default_enabled", "enabled_by_default") and v.value is False:
+            return True
+        if key in ("disabled", "is_disabled") and v.value is True:
+            return True
+        if key in ("status", "state") and v.value in ("disabled", "inactive", "off"):
+            return True
+    return False
+
+
 def _bin_executable_name(value: str) -> str | None:
     """The command name of an installed executable's path: /app/node_modules/.bin/playwright-mcp
     or C:\\tools\\bin\\playwright-mcp.cmd -> playwright-mcp. None for other paths."""
@@ -631,13 +659,32 @@ def _bin_executable_name(value: str) -> str | None:
 def _is_browser_mcp_server(value: str) -> bool:
     """True for strings that name a browser-automation MCP server package or command.
 
-    Python module paths (browser_use.mcp.client), identifiers (browser_use_mcp_errors) and
-    tool names (mcp__puppeteer__navigate) are not server references.
+    Also a whole command line ("npx -y @playwright/mcp@latest --headless"). Python module paths
+    (browser_use.mcp.client), identifiers (browser_use_mcp_errors), tool names
+    (mcp__puppeteer__navigate) and sentences that mention a server are not server references.
     """
+    words = value.split()
+    if len(words) > 1:
+        if value != value.strip() or {"--help", "-h", "--version", "-v"} & set(words):
+            return False  # part of a message, or a check that the package is installed
+        launcher = words[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+        launcher = re.sub(r"\.(cmd|exe)$", "", launcher)
+        return launcher in MCP_LAUNCHERS and any(
+            _is_browser_mcp_package(w.strip("'\"")) for w in words[1:] if not w.startswith("-")
+        )
+    return _is_browser_mcp_package(value)
+
+
+def _is_browser_mcp_package(value: str) -> bool:
     v = value.lower()
     executable = _bin_executable_name(v)
     if executable:
         v = executable  # /app/node_modules/.bin/playwright-mcp -> playwright-mcp
+    installed = re.search(r"node_modules/((?:@[\w.-]+/)?[\w.-]+)/[\w./-]*\.[mc]?js$", v.replace("\\", "/"))
+    if installed:
+        v = installed.group(1)  # .../node_modules/@playwright/mcp/cli.js -> @playwright/mcp
+    if v.endswith("@") and len(v) > 1:
+        v = v[:-1]  # f"@playwright/mcp@{version}" or "chrome-devtools-mcp@" + version
     if len(v) > 120 or "__" in v or not any(c in v for c in "-/@") or not _PACKAGE_LIKE.match(v):
         return False
     if v.endswith(_DATA_FILE_SUFFIXES):
@@ -974,7 +1021,6 @@ class _CostLeakScanner(ast.NodeVisitor):
         self.findings: list[Finding] = []
         self.lines = source_code.splitlines()
         self.current_function: str | None = None
-        self._cl005_reported = False
         # Every node of the file, walked once and reused by the passes below (same order as
         # ast.walk). Walking the tree once per pass made large repos noticeably slower.
         nodes = list(ast.walk(tree))
@@ -1041,6 +1087,26 @@ class _CostLeakScanner(ast.NodeVisitor):
                 packages = [e for e in n.elts if isinstance(e, ast.Constant) and _is_mcp_package(e.value)]
                 if len(packages) >= 3:
                     self._catalog_ids.update(id(e) for e in packages)
+        # Catalogs named as such (`KNOWN_SERVERS = [{...}, ...]`, `def build_catalog():`), and
+        # server entries switched off until a user turns them on (`"enabled": False`).
+        for n in nodes:
+            listed: ast.AST | None = None
+            if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None:
+                targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+                if any(_name_words(_full_name(t)) & MCP_CATALOG_WORDS for t in targets):
+                    listed = n.value
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if _name_words(n.name) & MCP_CATALOG_FUNCTION_WORDS:
+                    listed = n
+            elif isinstance(n, ast.Dict) and _is_switched_off(n):
+                listed = n
+            if listed is not None:
+                self._catalog_ids.update(
+                    id(x) for x in ast.walk(listed) if isinstance(x, ast.Constant) and isinstance(x.value, str)
+                )
+        # A catalog module: mcp_catalog.py, registry/servers.py, marketplace.py.
+        path_words = set(re.split(r"[^a-z0-9]+", file_path.lower().replace("\\", "/")))
+        self._cl005_reported = bool(path_words & MCP_CATALOG_PATH_WORDS)  # skip the file
 
         # Names bound to test doubles: `self.api = DummyAPI()`, `client = MockClient()`.
         self.mock_names: set[str] = set()
