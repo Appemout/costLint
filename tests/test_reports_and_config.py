@@ -117,7 +117,7 @@ def test_cl004_and_cl005_facts():
     )
     cl004, cl005 = sorted(scan_source(code), key=lambda f: f.rule_id)[-2:]
     assert cl004.facts["Model"] == "claude-opus-5.5"
-    assert cl004.facts["Function"].startswith("classify(): 2 lines, 1 LLM call(s)")
+    assert cl004.facts["Simple task"] == "the function name says 'classify'; the output limit is 5 tokens"
     assert "claude-haiku-4.5" not in cl004.recommended_fix  # no model names that go out of date
     assert cl005.facts == {"Server": "@playwright/mcp"}
 

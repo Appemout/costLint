@@ -259,6 +259,8 @@ FLAGSHIP_MODEL_PATTERNS = [
         r"(?<![a-z0-9])o[13](?![a-z0-9])(?!-mini)",  # o1 / o3 / o1-preview, not o1-mini / gpt-4o
         r"gemini[\w.-]*-ultra",                      # gemini-ultra, gemini-1.0-ultra; not nemotron-3-ultra
                                                      # (Fireworks) or stable-image-ultra (Bedrock)
+        r"gemini-(1\.5|[2-9](\.\d+)?)-pro",           # gemini-1.5-pro, gemini-2.5-pro, gemini-3-pro-preview;
+                                                     # not gemini-pro (1.0, a mid tier)
     )
 ]
 # Argument names that set an output limit, compared without "_" and case:
@@ -275,9 +277,10 @@ OUTPUT_LIMIT_ARG_MARKERS = (
 #   high        at least 90% correct, on 50+ reviewed findings
 #   medium      usually right in review, but under 90% or on few findings
 #               (0.5.0: CL002 53% real problems on 15 findings, CL005 83% on 30;
-#               0.6.0: CL003 51% on 45 decided in blind round 9, 88% in round 8)
+#               0.6.0: CL003 51% on 45 decided in blind round 9, 88% in round 8;
+#               CL004 rebuild: 73% on 41 decided in a blind GitHub search)
 #   low         under half correct in recent blind rounds: shown, but doesn't block by default
-#   unverified  too few real-world findings to measure (CL004: one so far)
+#   unverified  too few real-world findings to measure
 # What fixing a finding gains. Stated without amounts, which depend on how often the code
 # runs and what you pay, neither of which is in the code (docs/COST_MODEL.md).
 RULE_BENEFIT = {
@@ -304,7 +307,7 @@ RULE_CONFIDENCE = {
     "CL002": "medium",
     # medium until a new blind round confirms the round 9 fixes: 0.6.0 had 51% in round 9
     "CL003": "medium",
-    "CL004": "unverified",
+    "CL004": "medium",
     "CL005": "medium",
 }
 
@@ -337,10 +340,65 @@ def _is_output_limit_arg(name: str, options: ScanOptions = DEFAULT_OPTIONS) -> b
     if any(marker in normalized for marker in OUTPUT_LIMIT_ARG_MARKERS):
         return True
     return name.lower() in {a.lower() for a in options.output_limit_args}
-LIGHTWEIGHT_NAME_HINTS = (
-    "classify", "route", "tag", "triage", "extract", "summarize", "parse", "check", "validate",
+
+# --- Simple-task signs (CL004) ---------------------------------------------------------
+# CL004 needs a sign in the code that the task is simple; a short function alone isn't one.
+# Words in the function name (split on "_" and camelCase). Not "extract", "summarize" or
+# "check": in GitHub code they name reasoning-heavy tasks as often as simple ones.
+SIMPLE_TASK_NAME_WORDS = {
+    "classify", "classifier", "classification", "categorize", "categorise", "categorization",
+    "route", "router", "routing", "triage", "tag", "tags", "tagging", "label", "labels",
+    "labeling", "sentiment", "intent", "moderate", "moderation",
+}
+# The prompt asks for a one-word, label or yes/no answer.
+SHORT_ANSWER_PATTERNS = [
+    re.compile(p)
+    for p in (
+        r"\byes or no\b",
+        r"\byes/no\b",
+        r"[\"'`]yes[\"'`] or [\"'`]no[\"'`]",
+        r"\b(only|just) (yes|no|true|false)\b",
+        r"\b(one|single|1)[- ]word\b",
+        r"\b(1|one)\s*(-|to|or)\s*(2|two|3|three) words?\b",
+        r"\b(respond|reply|answer|return|output)\b[^.\n]{0,30}\b(only|just)\b[^.\n]{0,30}"
+        r"\b(the |a |one )?(category|label|class|number|score|digit|letter|word|name)\b",
+        r"\bonly (the|one|a) (category|label|class|number|score|word|digit|letter)\b",
+    )
+]
+# The same prompt also asks for reasoning or long output: not a simple task.
+LONG_TASK_PATTERN = re.compile(
+    r"step[- ]by[- ]step|in detail|detailed|\b\d{3,}[- ]words?\b|\bessay\b|\breasoning\b|\bexplain\b"
 )
-LIGHTWEIGHT_MAX_LINES = 15
+# A short-answer pattern counts only in prompt text up to this long: in a long spec, "yes/no"
+# describes one field of a bigger task.
+SHORT_ANSWER_MAX_PROMPT_CHARS = 3000
+# An output limit at or under this many tokens means a short answer.
+SMALL_OUTPUT_LIMIT = 300
+# Images, video, audio or documents in the call: judging them can need the top model
+# even when the answer is short ("which of these 56 views is best?").
+MEDIA_NAME_PATTERN = re.compile(
+    r"image|img|video|frame|pdf|base64|inline_data|audio|photo|screenshot|picture|upload_file"
+    r"|from_bytes|vision"
+)
+# Evaluation and benchmark code runs the top model on purpose, to compare models.
+EVAL_PATH_PATTERN = re.compile(
+    r"(^|[/\\_-])(evals?|evaluation|evaluate|benchmarks?|bench|baselines?|compare|comparison)([/\\_.-]|$)"
+)
+EVAL_NAME_WORDS = {
+    "eval", "evaluate", "evaluation", "benchmark", "baseline", "judge", "grade", "grader", "compare", "comparison",
+}
+# Keyword arguments that name the model.
+MODEL_ARG_NAMES = {"model", "model_name", "model_id", "modelname", "modelid"}
+# Arguments that give the model tools: an agent, not a simple task.
+TOOL_ARG_NAMES = {"tools", "functions", "tool_choice", "tool_config"}
+# Arguments that carry the conversation sent to the model.
+CHAT_INPUT_ARGS = {"messages", "contents", "input", "history"}
+
+
+def _name_words(name: str) -> set[str]:
+    """Words of an identifier: "classifyTicket_v2" -> {"classify", "ticket", "v2"}."""
+    name = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name)
+    return {w for w in re.split(r"[_\W]+", name.lower()) if w}
 
 # --- Browser MCP (CL005) ---------------------------------------------------------------
 
@@ -2817,13 +2875,26 @@ class _CostLeakScanner(ast.NodeVisitor):
 
     # ------------------------------------------------------------------ CL004
 
+    def visit_Module(self, node: ast.Module) -> None:
+        # Scripts that call the model at the top level, outside any function.
+        for stmt in node.body:
+            if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                self._check_flagship_model(stmt, None)
+        self.generic_visit(node)
+
     def _check_flagship_model_in_function(self, func: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        body_nodes = list(_walk_shallow(func))
-        llm_calls = sum(1 for n in body_nodes if isinstance(n, ast.Call) and self._is_llm_call(n))
-        has_loop = any(isinstance(n, (ast.For, ast.AsyncFor, ast.While)) for n in body_nodes)
-        length = (func.end_lineno or func.lineno) - func.lineno
-        name_hint = any(hint in func.name.lower() for hint in LIGHTWEIGHT_NAME_HINTS)
-        if not (name_hint or (length <= LIGHTWEIGHT_MAX_LINES and llm_calls == 1 and not has_loop)):
+        self._check_flagship_model(func, func.name)
+
+    def _check_flagship_model(self, scope: ast.AST, func_name: str | None) -> None:
+        """CL004: a top-tier model used where the code shows the task is simple.
+
+        `scope` is a function, or one top-level statement of a script (func_name None)."""
+        body_nodes = list(_walk_shallow(scope)) if func_name else [scope, *_walk_shallow(scope)]
+        calls = [
+            (n, k) for n in body_nodes if isinstance(n, ast.Call)
+            for k in n.keywords if k.arg and k.arg.lower() in MODEL_ARG_NAMES
+        ]
+        if not calls:  # most functions name no model: skip the rest
             return
 
         local_vars = dict(self.variable_values)
@@ -2833,36 +2904,95 @@ class _CostLeakScanner(ast.NodeVisitor):
                     if isinstance(target, ast.Name):
                         local_vars[target.id] = n.value.value
 
-        for n in body_nodes:
-            if not isinstance(n, ast.Call):
-                continue
-            for keyword in n.keywords:
-                if keyword.arg is None or keyword.arg.lower() != "model":
-                    continue
-                value = keyword.value
-                model = None
-                if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                    model = value.value
-                elif isinstance(value, ast.Name):
-                    model = local_vars.get(value.id)
-                if model and any(p.search(model.lower()) for p in self.flagship_patterns):
-                    self._add(
-                        "CL004", "Over-Provisioned Flagship Model in Lightweight Function", "medium", value,
-                        function_name=func.name,
-                        explanation=f"Function '{func.name}' is lightweight but uses a flagship (most expensive) model.",
-                        fix=(
-                            "If the task works on a smaller model, switch to the provider's small tier "
-                            "(a Haiku-, mini- or Flash-class model) and check the output quality."
-                        ),
-                        facts={
-                            "Model": model,
-                            "Function": (
-                                f"{func.name}(): {length + 1} lines, {llm_calls} LLM call(s)"
-                                + (", name suggests a simple task" if name_hint else "")
-                            ),
-                        },
-                        metadata={"model": model},
-                    )
+        def top_model(value: ast.AST) -> str | None:
+            model = None
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                model = value.value
+            elif isinstance(value, ast.Name):
+                model = local_vars.get(value.id)
+            if not model:
+                return None
+            lowered = model.lower()
+            if any(m in lowered for m in IMAGE_MODEL_MARKERS):  # image generation, priced per image
+                return None
+            return model if any(p.search(lowered) for p in self.flagship_patterns) else None
+
+        found = [(n, k.value, m) for n, k in calls if (m := top_model(k.value))]
+        if not found:
+            return
+        # A model name with no LLM call here is a price table, a router's model list or config.
+        if not any(isinstance(n, ast.Call) and self._is_llm_call(n) for n in body_nodes):
+            return
+
+        # Not a simple task, or the top model is used on purpose.
+        name_words = _name_words(func_name) if func_name else set()
+        if func_name and func_name.lower().startswith("test"):
+            return
+        if name_words & EVAL_NAME_WORDS or EVAL_PATH_PATTERN.search(self.file_path.lower()):
+            return
+        identifiers = [
+            n.id if isinstance(n, ast.Name) else n.attr if isinstance(n, ast.Attribute) else n.arg
+            for n in body_nodes if isinstance(n, (ast.Name, ast.Attribute, ast.arg))
+        ]
+        if any(MEDIA_NAME_PATTERN.search(i.lower()) for i in identifiers if i):
+            return
+        texts = [n.value for n in body_nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+        texts += [self.variable_values[n.id] for n in body_nodes
+                  if isinstance(n, ast.Name) and n.id in self.variable_values]
+        text = "\n".join(texts).lower()
+        if LONG_TASK_PATTERN.search(text):
+            return
+
+        # Signs of a simple task.
+        signs = []
+        name_hits = sorted(name_words & SIMPLE_TASK_NAME_WORDS)
+        if name_hits:
+            signs.append(f"the function name says '{name_hits[0]}'")
+        if len(text) <= SHORT_ANSWER_MAX_PROMPT_CHARS and any(p.search(text) for p in SHORT_ANSWER_PATTERNS):
+            signs.append("the prompt asks for a one-word, label or yes/no answer")
+        limit = self._small_output_limit(body_nodes)
+        if limit is not None:
+            signs.append(f"the output limit is {limit} tokens")
+        if not signs:
+            return
+
+        where = f"{func_name}()" if func_name else "This code"
+        for call, value, model in found:
+            if any(k.arg and k.arg.lower() in TOOL_ARG_NAMES for k in call.keywords):
+                continue  # an agent with tools
+            if any(k.arg in CHAT_INPUT_ARGS and isinstance(k.value, ast.Name)
+                   and _name_words(k.value.id) & (HISTORY_TOKENS - {"messages", "msgs"})
+                   for k in call.keywords):
+                continue  # a conversation: `messages=conversation_history`
+            self._add(
+                "CL004", "Top-Tier Model for a Simple Task", "medium", value,
+                function_name=func_name,
+                # The model name comes from the scanned code: it's shown only as a fact (escaped).
+                explanation=(
+                    f"{where} uses a top-tier model, one of the most expensive, for what looks like a "
+                    f"simple task: {', '.join(signs)}."
+                ),
+                fix=(
+                    "Try the provider's small tier (a Haiku-, mini- or Flash-class model) on a sample "
+                    "of real inputs, and switch if the answers are as good."
+                ),
+                facts={"Model": model, "Simple task": "; ".join(signs)},
+                metadata={"model": model},
+            )
+
+    def _small_output_limit(self, nodes: list[ast.AST]) -> int | None:
+        """The smallest constant output limit at or under SMALL_OUTPUT_LIMIT set in these nodes
+        (as a call argument or a config dict key), or None."""
+        values = []
+        for n in nodes:
+            if isinstance(n, ast.keyword) and n.arg and _is_output_limit_arg(n.arg, self.options):
+                values.append(n.value)
+            elif isinstance(n, ast.Dict):
+                values += [v for k, v in zip(n.keys, n.values) if isinstance(k, ast.Constant)
+                           and isinstance(k.value, str) and _is_output_limit_arg(k.value, self.options)]
+        limits = [v.value for v in values if isinstance(v, ast.Constant) and type(v.value) is int]
+        small = [x for x in limits if 0 < x <= SMALL_OUTPUT_LIMIT]
+        return min(small) if small else None
 
     # ------------------------------------------------------------------ helpers
 
