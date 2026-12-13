@@ -8,13 +8,35 @@ Judged findings from these rounds are kept as an answer key in [benchmark/](../b
 
 | Rule | Confidence | Latest measurement | Default |
 |---|---|---|---|
-| CL003 missing output limit | medium (was high until round 9) | 51% (23 of 45 decided), blind round 9 with 0.6.0, mostly local test servers and free services; 88% (22 of 25) in round 8; 91 to 95% in rounds 5 and 6 | on |
+| CL003 missing output limit | medium (was high until round 9) | 81% (25 of 31), blind round 11 on 20 new repos (about 94% weighted by each repo's findings); 51% (23 of 45 decided) in round 9 with 0.6.0; 88% (22 of 25) in round 8 | on |
 | CL002 prompt cache | medium | rebuilt: 64% (7 of 11 decided) on 868 new GitHub files before that round's fixes; 7 of 7 on the frozen test repos | on |
 | CL005 browser MCP | medium | 84% (81 of 97 decided) on 380 new GitHub files; 79% (92 of 116) with 0.6.0's rule on the build search | on |
 | CL004 top-tier model for a simple task | medium (was unverified) | rebuilt: 73% (30 of 41 decided) on 1,314 new GitHub files before that round's fixes | on |
 | CL001 runaway loop | low | rebuilt: 80% (55 of 69 decided) on 670 new GitHub files before that round's fixes; the old rule was 0 of 17 in blind rounds 4 to 10 | **off** (turn on with `enable`) |
 
 Most numbers were judged by Claude, not by independent reviewers; rounds 5 and 6 were also labeled by GPT (Cohen's kappa 0.84). The sections below give each measurement, newest first.
+
+## Blind round 11 (2026-12-13)
+
+The code on `main` after the CL001 to CL005 rebuilds and the CL003 miss fixes (commit b92b9c2) scanned 20 repos it had never seen, picked by the same rule as rounds 9 and 10, fixed before any scan: Python repos with more than 300 stars on the GitHub topics llm, ai-agent, rag, openai, langchain, llm-agent and agentic-ai, updated in the last six months, not used in any earlier round or rule search (about 5,500 repos excluded), skipping the same inference engines as before, and importing an LLM SDK; the first 20 by stars. They include kotaemon, MaxKB, DB-GPT, deepwiki-open, WrenAI, Memori, DocsGPT, pr-agent, parlant, awesome-ai-apps and mlc-llm.
+
+With all five rules on, it reported 97 findings: 96 CL003 and 1 CL001. CL002, CL004 and CL005 found nothing in these repos: the patterns they look for are rare in whole repos, so their measurements come from targeted GitHub searches (sections below).
+
+**Judging was blind to what CostLint reported.** We sampled up to 5 random CL003 findings per repo (31), the CL001 finding, and 30 LLM calls CostLint was silent on (at most 2 per repo, found by searching for SDK call names), shuffled them together and split them among three Claude judges. The judges saw only the location and the rule's question ("is this call missing an output limit, per the guidelines?"), not whether CostLint had reported it.
+
+| | Sites | Result |
+|---|---:|---|
+| CL003 findings | 31 | 25 correct (81%), 6 false alarms |
+| CL003 silent calls | 30 | 26 rightly silent, 4 misses |
+| CL001 finding | 1 | correct (an agent loop with no turn limit) |
+
+Weighting each repo by its number of findings gives about 94%: 5 of the 6 false alarms were in one repo, mlc-llm, an inference engine whose examples talk to a model on the same machine (the legacy `openai.api_base = "http://127.0.0.1:8000/v1"`, an in-process `MLCEngine`, and LangChain with the local address set only in the environment). The sixth was a short "Hello" login check for a text-to-image model (MaxKB). The misses: kotaemon forwards `max_tokens=self.max_tokens`, whose default is `None` (2), deepwiki-open forwards settings from a JSON config without a limit, and deepwiki-open builds a Gemini model with `GenerationConfig(temperature=..., top_p=..., top_k=...)` and no output limit.
+
+**Fixed after the round** (each with a regression test in `tests/test_blind11_patterns.py`):
+- CL003 treats the legacy module-level setup, `openai.api_base`/`openai.base_url` set to a local address or `openai.api_key` set to a placeholder, as a local server for the file's `openai.*` calls, and `MLCEngine`/`AsyncMLCEngine` as a model running in the same process.
+- CL003 no longer assumes that any `GenerativeModel(generation_config=...)` sets a limit: an inline config without `max_output_tokens` doesn't.
+
+On the judged sample this removes 4 of the 6 false alarms and finds 1 of the 4 misses (not blind: tuned on these findings). On the frozen test repos plus round 11, CL003 now reports 809 lines instead of 796: the 4 mlc-llm false alarms are gone, and the 17 new ones are the deepwiki-open miss and 16 Gemini calls in Google's generative-ai invoice-processing agent, all built with `GenerationConfig(temperature=0, ...)` and no limit (judged correct by Claude).
 
 ## CL005 noise fixes (2026-12-13)
 
