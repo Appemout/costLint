@@ -324,3 +324,96 @@ def test_history_loaded_from_a_file_under_a_history_name():
     )
     assert len(cl002(code)) == 1
     assert cl002(code.replace("messages = load(f)", "rows = load(f)").replace("+ messages)", "+ rows)")) == []
+
+
+# ---------------------------------------------------------------- local models have no token bill
+
+LOCAL_BODY = (
+    "def chat(history, q):\n"
+    "    system_prompt = f'Time {datetime.now()}. Help.'\n"
+    "    msgs = [{'role': 'system', 'content': system_prompt}, *history, {'role': 'user', 'content': q}]\n"
+    "    return CALL\n"
+)
+
+
+@pytest.mark.parametrize("head, call", [
+    ("import ollama\n", "ollama.chat(model='llama3', messages=msgs)"),  # tysonchamp/Small-AI-Agent
+    ("from ollama import chat\n", "chat(model='llama3', messages=msgs)"),
+    ("import ollama\nclient = ollama.Client(host='http://localhost:11434')\n", "client.chat(model='llama3', messages=msgs)"),
+    ("from langchain_ollama import ChatOllama\nllm = ChatOllama(model='llama3')\n", "llm.invoke(msgs)"),
+    ("from openai import OpenAI\nclient = OpenAI(base_url='http://localhost:11434/v1', api_key='ollama')\n",
+     "client.chat.completions.create(model='llama3', messages=msgs, max_tokens=9)"),
+    ("import litellm\n", "litellm.completion(model='ollama/llama3', messages=msgs, max_tokens=9)"),
+])
+def test_local_models_are_not_flagged(head, call):
+    assert cl002(head + LOCAL_BODY.replace("CALL", call)) == []
+
+
+@pytest.mark.parametrize("head, call", [
+    ("from openai import OpenAI\nclient = OpenAI()\n",
+     "client.chat.completions.create(model='gpt-4o', messages=msgs, max_tokens=9)"),
+    ("import ollama\nfrom openai import OpenAI\nclient = OpenAI()\n",  # one paid request is enough
+     "client.chat.completions.create(model='gpt-4o', messages=msgs, max_tokens=9) or ollama.chat(model='x', messages=msgs)"),
+    ("from anthropic import Client\nclient = Client()\n",  # a Client that isn't Ollama's
+     "client.messages.create(model='claude', system=system_prompt, messages=history, max_tokens=9)"),
+])
+def test_paid_models_next_to_local_ones_are_still_flagged(head, call):
+    assert len(cl002(head + LOCAL_BODY.replace("CALL", call))) == 1
+
+
+def test_prompt_sent_from_another_function_uses_the_files_requests():
+    code = (
+        "import ollama\n"
+        "def build(history):\n"
+        "    return [{'role': 'system', 'content': f'Time {datetime.now()}'}, *history]\n"
+        "def run(history):\n"
+        "    return ollama.chat(model='llama3', messages=build(history))\n"
+    )
+    assert cl002(code) == []
+    paid = code.replace("import ollama\n", "from openai import OpenAI\nclient = OpenAI()\n") \
+        .replace("ollama.chat(model='llama3', messages=build(history))",
+                 "client.chat.completions.create(model='gpt-4o', messages=build(history), max_tokens=9)")
+    assert len(cl002(paid)) == 1
+
+
+def test_ollama_cloud_models_are_still_flagged():
+    """optimusio/ultron_agent: ollama.chat(model='qwen3-coder:480b-cloud') runs on Ollama's servers."""
+    code = "import ollama\n" + LOCAL_BODY.replace("CALL", "ollama.chat(model='qwen3-coder:480b-cloud', messages=msgs)")
+    assert len(cl002(code)) == 1
+    assert cl002(code.replace("480b-cloud", "480b")) == []
+
+
+def test_a_name_used_for_both_a_local_and_a_paid_client_is_not_local():
+    """rapmd73/Companion: clientAI = ollama.Client() in one function, = openai.OpenAI() in another."""
+    code = (
+        "import ollama, openai\n"
+        "def get_ollama(messages):\n"
+        "    clientAI = ollama.Client(timeout=9)\n"
+        "    return clientAI.chat(model='llama3', messages=messages)\n"
+        "def get_openai(history, key):\n"
+        "    clientAI = openai.OpenAI(api_key=key)\n"
+        "    system_prompt = f'Time {datetime.now()}. Help.'\n"
+        "    return clientAI.chat.completions.create(model='gpt-4o',\n"
+        "        messages=[{'role': 'system', 'content': system_prompt}, *history])\n"
+    )
+    found = [f.rule_id for f in scan_source(code)]
+    assert found.count("CL002") == 1
+    assert found.count("CL003") == 1  # the paid call still has no output limit
+
+
+def test_a_name_shared_with_a_paid_client_that_has_a_chat_method():
+    """Same name for ollama.Client() and a paid client called the same way (Cohere v2: client.chat)."""
+    code = (
+        "import ollama, cohere\n"
+        "def get_ollama(messages):\n"
+        "    clientAI = ollama.Client(timeout=9)\n"
+        "    return clientAI.chat(model='llama3', messages=messages)\n"
+        "def get_cohere(history, key):\n"
+        "    clientAI = cohere.ClientV2(api_key=key)\n"
+        "    system_prompt = f'Time {datetime.now()}. Help.'\n"
+        "    return clientAI.chat(model='command-r',\n"
+        "        messages=[{'role': 'system', 'content': system_prompt}, *history])\n"
+    )
+    assert [f.rule_id for f in scan_source(code)].count("CL002") == 1
+    alone = code.replace("    clientAI = cohere.ClientV2(api_key=key)\n", "    pass\n")
+    assert [f.rule_id for f in scan_source(alone)].count("CL002") == 0  # then it is the Ollama client

@@ -70,7 +70,10 @@ Not a problem when:
   can't be cached anyway, so moving the value alone saves nothing;
 - the call is a single question with no chat history and the fixed text you can see is short
   (well under about 1,000 tokens, roughly 4,000 characters), so nothing was cached anyway;
-- the text isn't a system prompt sent to an LLM (a log line, a file name, a title).
+- the text isn't a system prompt sent to an LLM (a log line, a file name, a title);
+- the prompt goes only to a model on this machine (Ollama, LM Studio, a `localhost` server), which
+  has no per-token bill. Ollama's cloud models (`...-cloud`) run on Ollama's servers and still
+  count.
 
 If the fixed text or how the prompt is reused is in another file, use **unsure**.
 

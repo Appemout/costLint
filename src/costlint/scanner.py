@@ -159,6 +159,10 @@ LANGCHAIN_UNCAPPED_PROVIDERS = ("bedrock_converse",)
 LANGCHAIN_LIMIT_METHODS = {"bind", "invoke", "ainvoke", "stream", "astream", "batch", "abatch"}
 # LiteLLM model prefixes that route to a runtime you host yourself (no per-token bill).
 LANGCHAIN_TRACKED_CLASSES = LANGCHAIN_UNCAPPED_CHAT_MODELS | {LANGCHAIN_BEDROCK, LANGCHAIN_INIT_CHAT_MODEL}
+# Classes whose objects talk to a model running on this machine (no per-token bill).
+LOCAL_MODEL_CLASSES = {"ChatOllama", "OllamaLLM", "Ollama", "OllamaChat"}
+# Ollama cloud models ("gpt-oss:120b-cloud") run on Ollama's servers, not on this machine.
+OLLAMA_CLOUD_SUFFIXES = ("-cloud", ":cloud")
 LITELLM_LOCAL_PREFIXES = ("ollama/", "ollama_chat/", "hosted_vllm/", "vllm/", "lm_studio/", "llamafile/")
 LOCAL_HOST_MARKERS = ("localhost", "127.0.0.1", "0.0.0.0", "host.docker.internal")
 # API keys that mark a client as one for a local server or a test stub (no per-token bill):
@@ -1009,6 +1013,27 @@ class _CostLeakScanner(ast.NodeVisitor):
                         if isinstance(t, (ast.Name, ast.Attribute)) and _full_name(t) not in self.local_clients:
                             self.local_clients.add(_full_name(t))
                             changed = True
+        # Local model runtimes (CL002): Ollama's own package and LangChain's Ollama models.
+        self._tree = tree
+        self.ollama_names: set[str] = set()  # from ollama import chat, Client
+        for n in nodes:
+            if isinstance(n, ast.ImportFrom) and n.module and n.module.split(".")[0] == "ollama":
+                self.ollama_names.update(a.asname or a.name for a in n.names)
+        # Names bound to local model objects (CL002 only). A name also bound to anything else in
+        # this file (clientAI = ollama.Client() in one function, = OpenAI() in another) is left out.
+        self.local_model_objects: set[str] = set()
+        other_objects: set[str] = set()
+        for n in nodes:
+            if isinstance(n, ast.Assign):
+                ctor = _full_name(n.value.func) if isinstance(n.value, ast.Call) else ""
+                last = ctor.rsplit(".", 1)[-1]
+                ollama_client = last in ("Client", "AsyncClient") and (
+                    ctor.startswith("ollama.") or ctor in self.ollama_names)
+                local = last in LOCAL_MODEL_CLASSES or ollama_client
+                for t in n.targets:
+                    if isinstance(t, (ast.Name, ast.Attribute)):
+                        (self.local_model_objects if local else other_objects).add(_full_name(t))
+        self.local_model_objects -= other_objects
         self.uses_g4f = bool(G4F_IMPORT.search(source_code))
         self.uses_google_sdk = any(GOOGLE_SDK_HINT.search(name) for name in _code_names(nodes))
 
@@ -2010,6 +2035,8 @@ class _CostLeakScanner(ast.NodeVisitor):
         if isinstance(value, ast.Name) and _tokens(value.id) & {"system", "instructions"} \
                 and value.id in self._local_exprs:
             return  # checked where that variable is built
+        if self._only_local_models():
+            return  # a model on this machine (Ollama, a localhost server) has no per-token bill
         splits = self._split_pieces(value)
         if not splits:
             return
@@ -2067,6 +2094,33 @@ class _CostLeakScanner(ast.NodeVisitor):
         )
 
     # ------------------------------------------------------------ CL002: pieces of a prompt
+
+    def _is_local_request(self, call: ast.Call) -> bool:
+        """A request to a model on this machine: ollama.chat(...), `from ollama import chat`,
+        an ollama.Client or ChatOllama object, a client CL003 knows is local (localhost
+        base_url, placeholder key), or a LiteLLM "ollama/..." model."""
+        name = _full_name(call.func)
+        model = next((k.value for k in call.keywords if k.arg == "model"), None)
+        if model is not None and _leading_text(model).endswith(OLLAMA_CLOUD_SUFFIXES):
+            return False  # "qwen3-coder:480b-cloud": Ollama runs it on its own servers
+        if name.startswith("ollama.") or name in self.ollama_names:
+            return True
+        if self._uses_local_client(call):
+            return True
+        if isinstance(call.func, ast.Attribute) and _full_name(call.func.value) in self.local_model_objects:
+            return True
+        return any(k.arg == "model" and _leading_text(k.value).startswith(LITELLM_LOCAL_PREFIXES)
+                   for k in call.keywords)
+
+    def _only_local_models(self) -> bool:
+        """Every LLM request in this function goes to a local model; if the function makes
+        none itself (the prompt is sent elsewhere), every request in the file does."""
+        for scope in (self._current_func_node, self._tree):
+            calls = [n for n in ast.walk(scope) if isinstance(n, ast.Call)
+                     and (self._is_local_request(n) or self._is_llm_call(n))]
+            if calls:
+                return all(self._is_local_request(c) for c in calls)
+        return False
 
     def _split_pieces(self, node: ast.expr) -> list[tuple[ast.expr, int, bool]]:
         """For each changing value, in order: (value, fixed characters after it, chat history
