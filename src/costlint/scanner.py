@@ -308,7 +308,8 @@ RULE_BENEFIT = {
 RULE_CONFIDENCE = {
     "CL001": "low",
     "CL002": "medium",
-    # medium until a new blind round confirms the round 9 fixes: 0.6.0 had 51% in round 9
+    # medium: 0.6.0 had 51% in blind round 9; after the fixes, 81% (25/31) in blind round 11.
+    # Raise to high only when a blind round reaches 90%.
     "CL003": "medium",
     "CL004": "medium",
     "CL005": "medium",
@@ -2350,7 +2351,7 @@ class _CostLeakScanner(ast.NodeVisitor):
                 "value is billed at the full input price on every call instead of the cached price."
             )
         self._add(
-            "CL002", "Broken Prompt Cache Prefix", "high", node,
+            "CL002", "Broken Prompt Cache Prefix", "medium", node,
             explanation=explanation,
             fix="Move the changing value to the end: after the fixed text and the history, "
                 "for example into the newest user message.",

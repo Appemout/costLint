@@ -9,7 +9,7 @@ branding:
 #   - uses: actions/checkout@v7
 #     with:
 #       fetch-depth: 0
-#   - uses: Appemout/costLint@v0.6.0
+#   - uses: Appemout/costLint@v0.7.0
 #
 # Permissions for the PR comment: pull-requests: write (fork PRs get a read-only token;
 # the comment is then skipped with a warning and the check still runs).
@@ -21,8 +21,11 @@ inputs:
   exclude:
     description: 'Extended regex of changed paths to skip (default skips test directories).'
     default: '(^|/)tests?/'
+  fail-on:
+    description: 'Fail the check on findings of this severity or higher: high, medium or low. Low-confidence rules (CL001) only count with strict = true.'
+    default: 'high'
   fail-on-high:
-    description: 'Fail the check when there are high-severity findings.'
+    description: "Set to 'false' to never fail the check (comment only), whatever fail-on says."
     default: 'true'
   comment:
     description: 'Post (and update) the report as a PR comment.'
@@ -48,8 +51,11 @@ outputs:
     description: 'Number of findings.'
     value: ${{ steps.scan.outputs.findings }}
   high-findings:
-    description: 'Number of high-severity findings.'
+    description: 'Number of blocking high-severity findings.'
     value: ${{ steps.scan.outputs.high }}
+  blocking-findings:
+    description: 'Number of findings at or above the fail-on severity (those that fail the check).'
+    value: ${{ steps.scan.outputs.blocking }}
   report-dir:
     description: 'Directory with report.json, pr_comment.md and costlint.sarif.'
     value: ${{ steps.scan.outputs.report_dir }}
@@ -77,6 +83,7 @@ runs:
         PATHS: ${{ inputs.paths }}
         EXCLUDE: ${{ inputs.exclude }}
         BASE_REF: ${{ github.base_ref }}
+        FAIL_ON: ${{ inputs.fail-on }}
       run: |
         report_dir="$RUNNER_TEMP/costlint"
         mkdir -p "$report_dir"
@@ -103,16 +110,22 @@ runs:
           echo "No Python files to scan."
           echo "findings=0" >> "$GITHUB_OUTPUT"
           echo "high=0" >> "$GITHUB_OUTPUT"
+          echo "blocking=0" >> "$GITHUB_OUTPUT"
           exit 0
         fi
 
         costlint scan --files-from "$list" --no-ai --out "$report_dir" --sarif "$report_dir/costlint.sarif"
         echo "sarif=$report_dir/costlint.sarif" >> "$GITHUB_OUTPUT"
         python - "$report_dir/report.json" >> "$GITHUB_OUTPUT" <<'PY'
-        import json, sys
+        import json, os, sys
         findings = json.load(open(sys.argv[1], encoding="utf-8"))["findings"]
         print(f"findings={len(findings)}")
         print(f"high={sum(f['severity'] == 'high' and f.get('blocking', True) for f in findings)}")
+        levels = {"low": 1, "medium": 2, "high": 3}
+        threshold = levels.get(os.environ.get("FAIL_ON", "high").strip().lower())
+        if threshold is None:
+            sys.exit(f"::error::Unknown fail-on value {os.environ.get('FAIL_ON')!r}: use high, medium or low.")
+        print(f"blocking={sum(levels[f['severity']] >= threshold and f.get('blocking', True) for f in findings)}")
         PY
 
     - name: Annotate findings
@@ -174,11 +187,12 @@ runs:
             core.warning(`Couldn't comment on the PR (fork PRs have a read-only token): ${e.message}`);
           }
 
-    - name: Fail on high-severity findings
-      if: inputs.fail-on-high == 'true' && steps.scan.outputs.high != '0' && steps.scan.outputs.high != ''
+    - name: Fail on findings at the fail-on severity
+      if: inputs.fail-on-high == 'true' && steps.scan.outputs.blocking != '0' && steps.scan.outputs.blocking != ''
       shell: bash
       env:
-        HIGH: ${{ steps.scan.outputs.high }}
+        BLOCKING: ${{ steps.scan.outputs.blocking }}
+        FAIL_ON: ${{ inputs.fail-on }}
       run: |
-        echo "::error::CostLint found $HIGH high-severity cost leak(s). See the PR comment or the log above."
+        echo "::error::CostLint found $BLOCKING cost leak(s) of severity $FAIL_ON or higher. See the PR comment or the log above."
         exit 1

@@ -380,3 +380,67 @@ def test_report_json_has_no_cost_summary(tmp_path, monkeypatch):
     report = read_report(tmp_path)
     assert "cost_summary" not in report
     assert report["findings"][0]["facts"]
+
+
+# ---------------------------------------------------------------- --fail-on LEVEL (0.7.0)
+
+def _run_cli(*argv):
+    import subprocess, sys
+    return subprocess.run([sys.executable, "-m", "costlint", "scan", *argv], capture_output=True, text=True)
+
+
+CL002_ONLY = (
+    "from datetime import datetime\n"
+    "def reply(client, history):\n"
+    "    system = f'Time: {datetime.now()}. ' + 'You are a support agent. ' * 200\n"
+    "    return client.messages.create(model='m', max_tokens=100, system=system, messages=history)\n"
+)
+CL003_ONLY = (
+    "def reply(client, msgs):\n"
+    "    return client.chat.completions.create(model='gpt-4o', messages=msgs)\n"
+)
+
+
+def test_cl002_is_medium_and_does_not_fail_on_high(tmp_path):
+    f = tmp_path / "agent.py"
+    f.write_text(CL002_ONLY, encoding="utf-8")
+    from costlint.scanner import scan_source
+    assert [x.severity for x in scan_source(CL002_ONLY) if x.rule_id == "CL002"] == ["medium"]
+    assert _run_cli(str(f), "--fail-on-high").returncode == 0
+    assert _run_cli(str(f), "--fail-on", "high").returncode == 0
+
+
+def test_fail_on_medium_fails_on_cl002_and_cl003(tmp_path):
+    for i, code in enumerate((CL002_ONLY, CL003_ONLY)):
+        f = tmp_path / f"agent{i}.py"
+        f.write_text(code, encoding="utf-8")
+        r = _run_cli(str(f), "--fail-on", "medium")
+        assert r.returncode == 1, r.stdout
+        assert "medium-or-higher severity findings detected" in r.stdout
+
+
+def test_fail_on_low_includes_low_severity(tmp_path):
+    f = tmp_path / "mcp.py"
+    f.write_text('SERVERS = {"browser": {"command": "npx", "args": ["@playwright/mcp@latest"]}}\n', encoding="utf-8")
+    assert _run_cli(str(f), "--fail-on", "medium").returncode == 0
+    assert _run_cli(str(f), "--fail-on", "low").returncode == 1
+
+
+def test_fail_on_rejects_unknown_level(tmp_path):
+    f = tmp_path / "a.py"
+    f.write_text("x = 1\n", encoding="utf-8")
+    assert _run_cli(str(f), "--fail-on", "critical").returncode == 2
+
+
+def test_low_confidence_cl001_does_not_fail_on_medium_without_strict(tmp_path):
+    f = tmp_path / "loop.py"
+    f.write_text(
+        "def run(client, msgs):\n"
+        "    while True:\n"
+        "        r = client.chat.completions.create(model='m', messages=msgs, max_tokens=50)\n"
+        "        msgs.append(r)\n",
+        encoding="utf-8",
+    )
+    r = _run_cli(str(f), "--enable", "CL001", "--fail-on", "medium")
+    assert r.returncode == 0, r.stdout
+    assert _run_cli(str(f), "--enable", "CL001", "--fail-on", "medium", "--strict").returncode == 1

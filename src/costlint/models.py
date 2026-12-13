@@ -28,7 +28,7 @@ class Finding(BaseModel):
     # How far the rule's findings can be trusted, measured on code CostLint wasn't tuned on
     # (docs/REAL_WORLD_TESTING.md): high, medium, low or unverified.
     confidence: Literal["high", "medium", "low", "unverified"] = "medium"
-    # Whether this finding fails --fail-on-high / the GitHub Action. Low-confidence rules
+    # Whether this finding can fail --fail-on / --fail-on-high / the GitHub Action. Low-confidence rules
     # don't block unless `strict` is set.
     blocking: bool = True
     # Human-readable facts read from the code, in display order, e.g.

@@ -14,6 +14,8 @@ from .patcher import generate_patch
 from .sarif import write_sarif
 from .scanner import iter_python_files, read_source, scan_file_source, unchecked_frameworks
 
+# --fail-on LEVEL fails on findings of that severity or higher.
+SEVERITY_LEVELS = {"low": 1, "medium": 2, "high": 3}
 TABLE_WIDTH = 100
 CONFIDENCE_SHORT = {"high": "high", "medium": "med", "low": "low", "unverified": "unver"}
 CONFIDENCE_TEXT = {
@@ -113,10 +115,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Save all current findings as a baseline, to hide them in later scans",
     )
     scan_parser.add_argument(
+        "--fail-on",
+        choices=list(SEVERITY_LEVELS),
+        metavar="LEVEL",
+        help="Exit with code 1 if any finding of this severity or higher exists: high, medium or low "
+             "(low-confidence rules don't block unless --strict)",
+    )
+    scan_parser.add_argument(
         "--fail-on-high",
         action="store_true",
-        help="Exit with code 1 if any blocking high-severity findings exist (low-confidence rules "
-             "don't block unless --strict)",
+        help="Same as --fail-on high",
     )
     scan_parser.add_argument(
         "--strict",
@@ -301,16 +309,20 @@ def _handle_scan(args) -> int:
         print()
         print("Tip: add --out DIR to save report.json and pr_comment.md, or --fix to generate fixes with Copilot.")
 
-    if args.fail_on_high:
-        high_findings = [f for f in findings if f.severity == "high" and f.blocking]
-        non_blocking = sum(f.severity == "high" and not f.blocking for f in findings)
+    fail_on = getattr(args, "fail_on", None) or ("high" if getattr(args, "fail_on_high", False) else None)
+    if fail_on:
+        threshold = SEVERITY_LEVELS[fail_on]
+        at_level = [f for f in findings if SEVERITY_LEVELS[f.severity] >= threshold]
+        blocking = [f for f in at_level if f.blocking]
+        non_blocking = len(at_level) - len(blocking)
+        label = "high-severity" if fail_on == "high" else f"{fail_on}-or-higher severity"
         if non_blocking:
             print()
-            print(f"Note: {non_blocking} high-severity finding(s) from low-confidence rules don't fail "
+            print(f"Note: {non_blocking} {label} finding(s) from low-confidence rules don't fail "
                   "the check (use --strict or strict = true to change that).")
-        if high_findings:
+        if blocking:
             print()
-            print(f"FAIL: {len(high_findings)} high-severity findings detected")
+            print(f"FAIL: {len(blocking)} {label} findings detected")
             return 1
     return 0
 

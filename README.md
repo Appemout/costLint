@@ -9,7 +9,7 @@
 - **Static, free and quiet.** The scanner uses Python's `ast` module. By default nothing leaves your machine, no AI credits are spent and no files are written: results go to the terminal.
 - **Facts, not guesses.** Each finding shows what CostLint read in the code: the model, the call, the value that breaks the prompt cache, the loop with no limit. There are no dollar estimates, because your traffic and prices aren't in the code ([why](https://github.com/Appemout/costLint/blob/main/docs/COST_MODEL.md)).
 - **Easy to tune.** Silence a false alarm with `# costlint: ignore[CL003]`, or turn rules off and skip paths in `pyproject.toml`.
-- **CI-ready.** A GitHub Action (`uses: Appemout/costLint@v0.6.0`) scans only the files a PR changes, posts a comment, and fails the check on high-severity findings.
+- **CI-ready.** A GitHub Action (`uses: Appemout/costLint@v0.7.0`) scans only the files a PR changes, posts a comment, and fails the check on high-severity findings (or on medium too, with `fail-on: medium`).
 - **Optional auto-fix.** With `--fix`, a Copilot SDK patcher proposes a refactor and checks that it parses and won't crash on a `str.format()` call. If it can't produce a safe patch, it falls back to TODO comments.
 
 ---
@@ -19,10 +19,12 @@
 | Rule | Severity | Flags | Recommended fix |
 |------|----------|-------|-----------------|
 | **CL001** (experimental, off by default) | 🔴 High | A loop that keeps calling (and billing) an LLM with no turn, attempt, time or budget limit: an **agent loop** that feeds the model's answer or tool results back until the model itself stops, a **retry** on errors or on a failed check of the reply with no attempt limit, or a loop with **no exit**. Only real LLM calls count (SDK endpoints, functions in the file that make one, LangChain chat models, names such as `ask_llm()`). Loops paced by a person, a queue or a clock, and retries of errors that aren't billed (429, 404, context too long), are skipped | Count the turns (`for turn in range(MAX_TURNS):`) and stop or raise at the limit |
-| **CL002** | 🔴 High | A system prompt **built inside a function** (so per call) has a changing value (`datetime.now()`, `uuid4()`, a request ID, …) **before content the provider could cache**: the chat history, or about 1,000 tokens (4,000 characters) or more of fixed text. Checked in a `*system*`/`*instructions*` variable, a `system=`/`instructions=`/`system_instruction=` argument, a `SystemMessage(...)`, or a `{"role": "system"}` message. A value that differs per user or conversation (`user_id`, `session_id`, …) is reported only when shared fixed text of cache size follows it, since that user's own history can't be shared anyway. Not flagged: module-level prompts (built once at import), date-only values (`%Y-%m-%d`, `date.today()`), prompts built once per conversation (`if messages is None:`), a short prompt for one question with no history after it, which was never cached, and prompts sent only to a local model (Ollama, a `localhost` server), which has no per-token bill. (Before the CL002 rebuild, the rule looked only at whether the value was in the first 250 characters.) | Move the changing value to the end: after the fixed text and the history, for example into the newest user message |
+| **CL002** | 🟡 Medium | A system prompt **built inside a function** (so per call) has a changing value (`datetime.now()`, `uuid4()`, a request ID, …) **before content the provider could cache**: the chat history, or about 1,000 tokens (4,000 characters) or more of fixed text. Checked in a `*system*`/`*instructions*` variable, a `system=`/`instructions=`/`system_instruction=` argument, a `SystemMessage(...)`, or a `{"role": "system"}` message. A value that differs per user or conversation (`user_id`, `session_id`, …) is reported only when shared fixed text of cache size follows it, since that user's own history can't be shared anyway. Not flagged: module-level prompts (built once at import), date-only values (`%Y-%m-%d`, `date.today()`), prompts built once per conversation (`if messages is None:`), a short prompt for one question with no history after it, which was never cached, and prompts sent only to a local model (Ollama, a `localhost` server), which has no per-token bill. (Before the CL002 rebuild, the rule looked only at whether the value was in the first 250 characters.) | Move the changing value to the end: after the fixed text and the history, for example into the newest user message |
 | **CL003** | 🟡 Medium | Completion calls with no output limit (`max_tokens`, `max_output_tokens`, `max_completion_tokens`, ...): OpenAI (`chat.completions.create`/`.parse`, also through `with_raw_response`, `responses.create`, legacy `ChatCompletion.create`), Anthropic (`messages.create`), Gemini (`generate_content`, `chats.create`, `start_chat`), instructor, and LiteLLM (`completion`/`acompletion`). A config written in the code (`config=GenerateContentConfig(temperature=0)`, `GenerativeModel(generation_config=...)`) and a request dict whose keys are visible (`params = {...}; create(**params)`, `**self.options` set once in the class) are read too; a config, dict or `**kwargs` built elsewhere is assumed to carry the limit, so it is not flagged. Not flagged: local models (a `localhost` `base_url` or placeholder key, Ollama/vLLM LiteLLM models, `MLCEngine`), test doubles, gpt4free and image models, which have no per-token text bill. Since 0.5.0, also LangChain chat models built without a limit (`ChatOpenAI`, `AzureChatOpenAI`, `ChatGoogleGenerativeAI`, `ChatVertexAI`, `ChatDeepSeek`, `ChatXAI`, `ChatMistralAI`, `ChatGroq`, ..., and `init_chat_model` with a visible provider), plus `ChatBedrockConverse`, `ChatBedrock` with an Amazon Nova model, and subclasses of these classes defined in the same file. `ChatAnthropic` (which sends a default limit), `ChatBedrock` with other models and local models such as `ChatOllama` are not flagged | Add an output limit sized to the expected reply |
 | **CL004** | 🟡 Medium | A top-tier model (`opus`, `fable`, `mythos`, `astra`, `o1`, `o3`, `gpt-4.5`, `gpt-*-pro`, Gemini Pro from 1.5 on, Gemini Ultra, plus your `flagship-models`) where the code shows a simple task: the function name says classify/categorize/route/triage/tag/label/sentiment/intent, the prompt asks for one word, a label or yes/no, or the output limit is 300 tokens or less. Not reported when the same prompt asks for reasoning or long output, the call gets images, video or documents, tools or the chat history, where the model is only named (price tables, model lists) and not called, or in test, evaluation, benchmark and model-comparison code | If quality allows, use the provider's small tier (a Haiku-, mini- or Flash-class model) |
 | **CL005** | 🟢 Low | A browser-automation MCP server package or command (e.g. `@playwright/mcp`, `puppeteer-mcp-server`, `@modelcontextprotocol/server-puppeteer`, `chrome-devtools-mcp`), also as a whole command line (`npx -y @playwright/mcp@latest --headless`), with a version added in code, or started from an installed path such as `node_modules/.bin/playwright-mcp` or `node_modules/@playwright/mcp/cli.js`, reported once per file. Catalogs that only list servers (dict keys, lists of several MCP packages, `KNOWN_`/`POPULAR_`/`RECOMMENDED_`/`PRESETS` lists, `catalog`/`registry`/`marketplace` files) and entries switched off by default are not reported. Informational: it can't tell whether the agent only reads pages | If pages are only read, use a plain HTTP fetch tool |
+
+**Which findings fail a check.** Only CL001 is high severity, and it is off by default. So with the default settings, `--fail-on-high`, the pre-commit hook and the GitHub Action report findings but don't fail. To fail on CL002, CL003 and CL004 findings too, use `--fail-on medium` (CLI and pre-commit) or `fail-on: medium` (GitHub Action). CL002 was high severity until 0.7.0.
 
 All rules are heuristics. They are tuned to avoid noise, but they will sometimes miss leaks or flag intended code. See [real-world testing](https://github.com/Appemout/costLint/blob/main/docs/REAL_WORLD_TESTING.md) for results on 104 open-source AI repos (about 42,500 Python files, not counting tests) and 60 more in blind rounds 9 to 11. On code it hadn't been tuned on, two independent AI reviewers (Claude and GPT, agreeing at Cohen's kappa 0.84) found **89 to 93% of findings correct** in blind rounds 5 and 6. In blind round 8 (18 new repos, scanned with 0.5.0 from PyPI), **22 of 25 CL003 findings (88%)** were correct, judged by Claude; in blind round 11 (20 new repos, the code before release, judges not told which calls were reported), **25 of 31 (81%)**, about 94% weighted by each repo's findings. Almost all findings are CL003, which is also most of what CostLint reports. The other rules are less certain: in 0.5.0's targeted searches, 53% of CL002 findings were real cost problems (15 findings); the rebuilt CL002 was right on 7 of 11 decided findings (64%) on 868 new GitHub files before that round's fixes and 83% of CL005 findings were real browser MCP configurations (30 sampled; 84% of 97 decided in a later blind search); CL004 was rebuilt to need a sign of a simple task in the code: on 1,314 new GitHub files, 30 of 41 decided findings (73%) were correct before that round's fixes; and CL001 was wrong in all 17 of its findings in blind rounds 4 to 10, so it was rebuilt: on 670 new files from a fresh GitHub search, 55 of 69 decided findings (80%) of the rebuilt rule were correct before that round's fixes. These were judged by Claude, not by independent reviewers. Every false alarm we could fix without context from outside the file was fixed and covered by a regression test.
 
@@ -75,7 +77,7 @@ COST LEAK FINDINGS:
 ----------------------------------------------------------------------------------------------------
 Rule    Severity Conf.  Line   File                         Title
 ----------------------------------------------------------------------------------------------------
-CL002   [HIGH]   med    26     samples/bad_support_agent.py Broken Prompt Cache Prefix
+CL002   [MED]    med    26     samples/bad_support_agent.py Broken Prompt Cache Prefix
 CL003   [MED]    med    32     samples/bad_support_agent.py Missing Output Token Limit
 CL004   [MED]    med    33     samples/bad_support_agent.py Top-Tier Model for a Simple Task
 
@@ -174,12 +176,12 @@ To check staged files before every commit with [pre-commit](https://pre-commit.c
 ```yaml
 repos:
   - repo: https://github.com/Appemout/costLint
-    rev: v0.6.0
+    rev: v0.7.0
     hooks:
       - id: costlint
 ```
 
-The commit is blocked only by high-severity findings. Since 0.5.0, every finding is printed, also when the hook passes (in 0.4.0, a passing hook prints nothing). Set `args: []` on the hook to report without blocking. `[tool.costlint]` settings apply.
+The commit is blocked only by high-severity findings; to block medium findings too (CL002, CL003, CL004, CL005), set `args: [--fail-on, medium]` on the hook. Since 0.5.0, every finding is printed, also when the hook passes (in 0.4.0, a passing hook prints nothing). Set `args: []` on the hook to report without blocking. `[tool.costlint]` settings apply.
 
 ### `costlint scan` options
 
@@ -197,8 +199,9 @@ The commit is blocked only by high-severity findings. Since 0.5.0, every finding
 | `--no-ai` | | No-op; scanning without AI is the default (kept for compatibility) |
 | `--model NAME` | `$COSTLINT_MODEL` or `claude-haiku-4.5` | Model for live patching |
 | `--out DIR` | none | Save `report.json`, `pr_comment.md` (and `--fix` patches) here. Without it, nothing is written |
-| `--fail-on-high` | off | Exit 1 if any high-severity finding exists (low-confidence rules excluded unless `--strict`) |
-| `--strict` | off | Let low-confidence rules (CL001, when enabled) fail `--fail-on-high` too; also `strict = true` in `[tool.costlint]` |
+| `--fail-on LEVEL` | off | Exit 1 if any finding of this severity or higher exists: `high`, `medium` or `low` (low-confidence rules excluded unless `--strict`) |
+| `--fail-on-high` | off | Same as `--fail-on high` |
+| `--strict` | off | Let low-confidence rules (CL001, when enabled) fail `--fail-on` / `--fail-on-high` too; also `strict = true` in `[tool.costlint]` |
 
 `--runs` and `--pricing` were removed in 0.4.0 along with the dollar estimates. They are still accepted, with a warning, so existing scripts don't break.
 
@@ -261,14 +264,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0          # needed to find the PR's changed files
-      - uses: Appemout/costLint@v0.6.0
+      - uses: Appemout/costLint@v0.7.0
 ```
 
 On every PR the action:
 - scans the added or modified `.py` files, skipping test directories;
 - marks each finding on its line in the PR's **Files changed** view (annotations);
 - posts the report as a PR comment, and updates that same comment on later pushes;
-- **fails the check if there are high-severity findings**.
+- **fails the check if there are high-severity findings** (only CL001, which is off by default; set `fail-on: medium` to fail on CL002, CL003 and CL004 findings too).
 
 To actually block merging, mark the check as **required** in your branch protection rules.
 
@@ -276,7 +279,8 @@ To actually block merging, mark the check as **required** in your branch protect
 |-------|---------|-------------|
 | `paths` | changed files | Space-separated files/directories to scan instead |
 | `exclude` | `(^\|/)tests?/` | Regex of changed paths to skip |
-| `fail-on-high` | `true` | Fail the check on high-severity findings |
+| `fail-on` | `high` | Lowest severity that fails the check: `high`, `medium` or `low` |
+| `fail-on-high` | `true` | Set to `false` to never fail the check (comment only), whatever `fail-on` says |
 | `comment` | `true` | Post/update the PR comment |
 | `annotations` | `true` | Show findings on the changed lines of the PR |
 | `upload-sarif` | `false` | Upload findings to GitHub code scanning (Security tab). Needs `security-events: write` in the workflow's `permissions` |
@@ -284,7 +288,7 @@ To actually block merging, mark the check as **required** in your branch protect
 
 The action reads `[tool.costlint]` from your repository's `pyproject.toml` (including `baseline`) and honours `# costlint: ignore` comments. These come from the PR's own branch, so a PR can silence its own findings by adding an ignore comment, an `ignore` rule or baseline entries, just as it could with any linter's suppressions. Review changes to them like any other code; a CODEOWNERS entry for `pyproject.toml` and the baseline file helps. The old `runs-per-month` input is ignored.
 
-Outputs: `findings`, `high-findings`, `report-dir` (contains `report.json`, `pr_comment.md` and `costlint.sarif`), `sarif-file`. Fork PRs get a read-only token, so the comment is skipped with a warning; the check still runs. To comment on fork PRs too, copy [`costlint-comment.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/costlint-comment.yml).
+Outputs: `findings`, `high-findings`, `blocking-findings` (findings at the `fail-on` level that fail the check), `report-dir` (contains `report.json`, `pr_comment.md` and `costlint.sarif`), `sarif-file`. Fork PRs get a read-only token, so the comment is skipped with a warning; the check still runs. To comment on fork PRs too, copy [`costlint-comment.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/costlint-comment.yml).
 
 This repository runs the same action on its own PRs ([`costlint.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/costlint.yml)). [`tests.yml`](https://github.com/Appemout/costLint/blob/main/.github/workflows/tests.yml) runs the test suite on Python 3.10–3.13.
 

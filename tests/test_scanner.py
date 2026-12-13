@@ -49,7 +49,7 @@ def build(history):
         findings = scan_source(code)
         cl002_findings = [f for f in findings if f.rule_id == "CL002"]
         assert len(cl002_findings) > 0
-        assert cl002_findings[0].severity == "high"
+        assert cl002_findings[0].severity == "medium"
 
     def test_cl002_broken_cache_prefix_dict(self):
         """CL002: Detect dynamic content in system message dict."""
