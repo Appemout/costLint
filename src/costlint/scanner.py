@@ -37,6 +37,9 @@ COMPLETION_METHODS = {
 # Chains whose <object>.<method> looks like an endpoint but generates nothing,
 # e.g. client.beta.threads.messages.create (adds a message to an Assistants thread).
 NON_COMPLETION_PARENTS = {"threads"}
+# OpenAI/Anthropic SDK wrappers that return the raw HTTP response of the same call:
+# client.chat.completions.with_raw_response.create(...) is still a completion request.
+RESPONSE_WRAPPERS = {"with_raw_response", "with_streaming_response"}
 # Methods that always generate (Gemini).
 COMPLETION_FUNCS = {"generate_content", "generate_content_async"}
 # Gemini chat sessions take their output limit when the chat is created:
@@ -706,7 +709,7 @@ def _is_completion_endpoint(node: ast.Call) -> bool:
         return func.id in COMPLETION_FUNCTIONS and bool(kwargs & {"model", "messages"})
     if not isinstance(func, ast.Attribute):
         return False
-    parts = _full_name(func).split(".")
+    parts = [p for p in _full_name(func).split(".") if p not in RESPONSE_WRAPPERS]
     method = parts[-1]
     if method in COMPLETION_FUNCS or method in GEMINI_CHAT_FACTORIES:
         return True
@@ -775,6 +778,14 @@ def _base_name(node: ast.expr) -> str:
     while isinstance(node, (ast.Attribute, ast.Call, ast.Subscript)):
         node = node.func if isinstance(node, ast.Call) else node.value
     return node.id if isinstance(node, ast.Name) else ""
+
+
+def _with_added_keys(value: ast.Dict, stores: list[tuple[ast.Subscript, ast.expr]]) -> ast.Dict:
+    """The dict plus keys set later by `d["key"] = value` (see _const_key_store)."""
+    if not stores:
+        return value
+    return ast.Dict(keys=list(value.keys) + [ast.Constant(value=sub.slice.value) for sub, _ in stores],
+                    values=list(value.values) + [v for _, v in stores])
 
 
 def _walk_shallow(node: ast.AST) -> Iterator[ast.AST]:
@@ -1038,6 +1049,7 @@ class _CostLeakScanner(ast.NodeVisitor):
             id(child): parent for parent in nodes for child in ast.iter_child_nodes(parent)
         }
         self._splat_dicts: dict[str, ast.Dict] = {}  # see _visit_function
+        self._self_dicts: dict[tuple[int, str], ast.Dict | None] = {}  # see _self_dict
         self._resolving: set[str] = set()
         self._per_user_names_fixed = False  # see _is_per_user_value
         # System prompts built once per conversation (only when missing), not per request.
@@ -1295,16 +1307,126 @@ class _CostLeakScanner(ast.NodeVisitor):
         }
         if candidates:  # most functions build no dict: skip the walk
             loads: dict[str, int] = {}
+            added: dict[str, list[tuple[ast.Subscript, ast.expr]]] = {}
             for n in ast.walk(node):
                 if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in candidates:
-                    loads[n.id] = loads.get(n.id, 0) + 1
-            candidates = {name: value for name, value in candidates.items() if loads.get(name) == 1}
+                    # params["api_key"] = key: adds a visible key, isn't a use of the dict
+                    store = self._const_key_store(n)
+                    if store is not None:
+                        added.setdefault(n.id, []).append(store)
+                    else:
+                        loads[n.id] = loads.get(n.id, 0) + 1
+            candidates = {
+                name: _with_added_keys(value, added.get(name, []))
+                for name, value in candidates.items() if loads.get(name) == 1
+            }
         self._splat_dicts = candidates
         self._check_flagship_model_in_function(node)
         self.generic_visit(node)
         self.current_function, self._local_strings = old_func, old_strings
         self._local_exprs, self._splat_dicts = old_exprs, old_dicts
         self._current_func_node = old_func_node
+
+    def _const_key_store(self, node: ast.expr) -> tuple[ast.Subscript, ast.expr] | None:
+        """`node["key"] = value`: (the Subscript, value), else None. Augmented and unpacking
+        assignments give the key an unknown value (the Subscript itself)."""
+        sub = self._parents.get(id(node))
+        if isinstance(sub, ast.Subscript) and sub.value is node and isinstance(sub.ctx, ast.Store) \
+                and isinstance(sub.slice, ast.Constant) and isinstance(sub.slice.value, str):
+            assign = self._parents.get(id(sub))
+            if isinstance(assign, (ast.Assign, ast.AnnAssign)) and assign.value is not None:
+                return sub, assign.value
+            return sub, sub
+        return None
+
+    def _splat_dict(self, value: ast.expr, call: ast.Call) -> ast.Dict | None:
+        """The request dict behind `**value` when all its keys are visible in this file:
+        a local dict (see _visit_function) or `**self.options` (see _self_dict)."""
+        if isinstance(value, ast.Name):
+            return self._splat_dicts.get(value.id)
+        if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name) and value.value.id == "self":
+            parent = self._parents.get(id(call))
+            while parent is not None and not isinstance(parent, ast.ClassDef):
+                parent = self._parents.get(id(parent))
+            if parent is not None:
+                return self._self_dict(parent, value.attr)
+        return None
+
+    def _self_dict(self, cls: ast.ClassDef, attr: str) -> ast.Dict | None:
+        """`self.options = {"temperature": 0}` set once in this class and then only read
+        (`**self.options`, `self.options["k"]`, `.get("k")`) or given constant keys
+        (`self.options["stop"] = ...`): the dict with those keys. None when a parent or child
+        class in this file also writes it, or the value can change in a way the file hides."""
+        key = (id(cls), attr)
+        if key not in self._self_dicts:
+            self._self_dicts[key] = self._find_self_dict(cls, attr)
+        return self._self_dicts[key]
+
+    def _find_self_dict(self, cls: ast.ClassDef, attr: str) -> ast.Dict | None:
+        classes = {n.name: n for n in self._nodes if isinstance(n, ast.ClassDef)}
+        bases = {name: [b.id for b in c.bases if isinstance(b, ast.Name)] for name, c in classes.items()}
+
+        def related(name: str, up: bool) -> set[str]:
+            found, todo = set(), [name]
+            while todo:
+                cur = todo.pop()
+                nxt = bases.get(cur, []) if up else [c for c, bs in bases.items() if cur in bs]
+                for n in nxt:
+                    if n not in found and n != name and n in classes:
+                        found.add(n)
+                        todo.append(n)
+            return found
+
+        def uses(c: ast.ClassDef) -> tuple[list[ast.Assign], list[tuple[ast.Subscript, ast.expr]], bool]:
+            """Plain assignments, constant-key stores, and whether every other use only reads."""
+            assigns, stores = [], []
+            for n in ast.walk(c):
+                if not (isinstance(n, ast.Attribute) and n.attr == attr
+                        and isinstance(n.value, ast.Name) and n.value.id == "self"):
+                    continue
+                parent = self._parents.get(id(n))
+                if isinstance(n.ctx, ast.Store):
+                    if isinstance(parent, ast.Assign) and parent.targets == [n]:
+                        assigns.append(parent)
+                        continue
+                    return assigns, stores, False
+                store = self._const_key_store(n)
+                if store is not None:
+                    stores.append(store)
+                elif isinstance(parent, ast.keyword) and parent.arg is None:
+                    continue  # **self.options
+                elif isinstance(parent, ast.Subscript) and parent.value is n and isinstance(parent.ctx, ast.Load):
+                    continue  # self.options["temperature"]
+                elif isinstance(parent, ast.Attribute) and parent.attr == "get" \
+                        and isinstance(self._parents.get(id(parent)), ast.Call):
+                    continue  # self.options.get("stop")
+                else:
+                    return assigns, stores, False  # passed on, .update(), ...: could change
+            return assigns, stores, True
+
+        assigns, stores, ok = uses(cls)
+        if not ok or len(assigns) != 1:
+            return None
+        value = assigns[0].value
+        if not (isinstance(value, ast.Dict) and None not in value.keys
+                and all(isinstance(k, ast.Constant) and isinstance(k.value, str) for k in value.keys)):
+            return None
+        for name in related(cls.name, True) | related(cls.name, False):
+            other_assigns, other_stores, other_ok = uses(classes[name])
+            if other_assigns or other_stores or not other_ok:
+                return None
+        # super().__init__() after the assignment may set it again
+        method = self._parents.get(id(assigns[0]))
+        while method is not None and not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            method = self._parents.get(id(method))
+        if method is not None and any(
+            isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and isinstance(n.func.value, ast.Call) and _full_name(n.func.value.func) == "super"
+            and n.lineno > assigns[0].lineno
+            for n in ast.walk(method)
+        ):
+            return None
+        return _with_added_keys(value, stores)
 
     def _model_fact(self, node: ast.Call) -> str:
         """The model a call uses, as far as this file shows it, including a model= key in a
@@ -1313,8 +1435,7 @@ class _CostLeakScanner(ast.NodeVisitor):
         for keyword in node.keywords:
             if keyword.arg is not None:
                 pairs.append((keyword.arg, keyword.value))
-            elif isinstance(keyword.value, ast.Name) and keyword.value.id in self._splat_dicts:
-                splat = self._splat_dicts[keyword.value.id]
+            elif (splat := self._splat_dict(keyword.value, node)) is not None:
                 pairs.extend((k.value, v) for k, v in zip(splat.keys, splat.values))
         for arg, value in pairs:
             if arg not in ("model", "model_name", "model_id"):
@@ -2780,12 +2901,26 @@ class _CostLeakScanner(ast.NodeVisitor):
     def _is_llm_completion_call(self, node: ast.Call) -> bool:
         if self._passes_endpoint(node):
             return True
-        if _is_completion_endpoint(node):
+        if _is_completion_endpoint(node) or self._is_completion_with_visible_splat(node):
             if isinstance(node.func, ast.Attribute) and node.func.attr in COMPLETION_FUNCS \
                     and not self.uses_google_sdk:
                 return False  # the project's own generate_content(), not Gemini's
             return True
         return bool(self.options.llm_calls) and self.options.is_extra_llm_call(_full_name(node.func))
+
+    def _is_completion_with_visible_splat(self, node: ast.Call) -> bool:
+        """litellm.completion(**params) where params = {"model": ..., "messages": ...} is
+        visible (see _splat_dict): judge it as if the keys were written in the call."""
+        keywords = []
+        for keyword in node.keywords:
+            splat = self._splat_dict(keyword.value, node) if keyword.arg is None else None
+            if splat is None:
+                keywords.append(keyword)
+            else:
+                keywords.extend(ast.keyword(arg=k.value, value=v) for k, v in zip(splat.keys, splat.values))
+        if len(keywords) == len(node.keywords) and all(a is b for a, b in zip(keywords, node.keywords)):
+            return False
+        return _is_completion_endpoint(ast.Call(func=node.func, args=node.args, keywords=keywords))
 
     def _limit_may_come_from_elsewhere(self, node: ast.Call) -> bool:
         """True if the call can't be judged from its own arguments: it forwards a bundle of
@@ -2856,14 +2991,17 @@ class _CostLeakScanner(ast.NodeVisitor):
         """
         for keyword in node.keywords:
             if keyword.arg is None:
-                splat = self._splat_dicts.get(keyword.value.id) if isinstance(keyword.value, ast.Name) else None
+                splat = self._splat_dict(keyword.value, node)
                 if splat is None:
                     return True  # **kwargs may carry the limit
                 # params = {"model": ..., "messages": ...}; create(**params): the keys are visible
-                if any(_is_output_limit_arg(k.value, self.options) or k.value.lower() in FORWARDED_PARAM_NAMES
-                       or k.value.lower().endswith(FORWARDED_PARAM_SUFFIXES)
+                # "drop_params": True is a flag, not a bundle of parameters
+                if any(_is_output_limit_arg(k.value, self.options)
+                       or (not isinstance(v, ast.Constant) and (
+                           k.value.lower() in FORWARDED_PARAM_NAMES
+                           or k.value.lower().endswith(FORWARDED_PARAM_SUFFIXES)))
                        or k.value in ("config", "generation_config", "extra_body")
-                       for k in splat.keys):
+                       for k, v in zip(splat.keys, splat.values)):
                     return True
                 continue
             arg = keyword.arg.lower()
