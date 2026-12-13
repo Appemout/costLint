@@ -118,3 +118,52 @@ def test_generative_model_config_with_limit_is_silent():
 def test_generative_model_config_variable_is_silent():
     code = GEMINI.replace("{config}", "settings.generation_config")
     assert cl003_lines(code) == []
+
+
+# ---------------------------------------------------------------- Gemini fix advice per SDK
+
+def cl003_fix(code: str) -> list[str]:
+    compile(code, "<snippet>", "exec")
+    return [f.recommended_fix for f in scan_source(code) if f.rule_id == "CL003"]
+
+
+def test_legacy_gemini_fix_uses_generation_config():
+    code = (
+        "import google.generativeai as genai\n"
+        "model = genai.GenerativeModel(model_name='gemini-1.5-flash')\n"
+        "r = model.generate_content('hi')\n"
+    )
+    [fix] = cl003_fix(code)
+    assert "generation_config" in fix and "max_output_tokens" in fix
+    assert "GenerateContentConfig" not in fix
+
+
+def test_vertexai_gemini_fix_uses_generation_config():
+    code = (
+        "from vertexai.generative_models import GenerativeModel\n"
+        "model = GenerativeModel('gemini-2.0-flash')\n"
+        "r = model.generate_content('hi')\n"
+    )
+    [fix] = cl003_fix(code)
+    assert "generation_config" in fix and "GenerateContentConfig" not in fix
+
+
+def test_new_gemini_sdk_fix_uses_generate_content_config():
+    code = (
+        "from google import genai\n"
+        "client = genai.Client()\n"
+        "r = client.models.generate_content(model='gemini-2.5-flash', contents='hi')\n"
+    )
+    [fix] = cl003_fix(code)
+    assert "types.GenerateContentConfig(max_output_tokens=...)" in fix
+
+
+def test_new_gemini_sdk_async_fix_uses_generate_content_config():
+    code = (
+        "from google import genai\n"
+        "client = genai.Client()\n"
+        "async def f():\n"
+        "    return await client.aio.models.generate_content(model='gemini-2.5-flash', contents='hi')\n"
+    )
+    [fix] = cl003_fix(code)
+    assert "types.GenerateContentConfig(max_output_tokens=...)" in fix
