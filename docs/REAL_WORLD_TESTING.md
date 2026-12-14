@@ -4,6 +4,19 @@ CostLint's rules are heuristics, so we measured them on real code rather than on
 
 Judged findings from these rounds are kept as an answer key in [benchmark/](../benchmark/README.md), which CI runs on every pull request.
 
+## What we tested (as of 2026-12-13)
+
+| Test set | Repos | Python files (not counting tests) | Used for |
+|---|---:|---:|---|
+| Frozen test repos (rounds 1 to 8, 10 LangChain apps, ai-hedge-fund and AI_Tutor) | 104 | about 42,500 | Before/after rescans of every change; blind rounds 1 to 8 |
+| Blind rounds 9, 10 and 11 | 60 (20 each) | about 45,700 | Blind accuracy of the released or pre-release code |
+| Extra round 9 clones | 4 | about 4,400 | Cloned for round 9 but not in its 20 after the selection was redone; only in rescans |
+| GitHub code searches to check rebuilt rules (CL001, CL002, CL004, CL005) | about 3,000 | 3,232 files | Blind checks of each rebuilt rule (sections below) |
+| GitHub code searches to build rules | over 2,400 (CL001 not counted by repo) | 3,795 files | Finding the patterns each rebuilt rule looks for (not counted as accuracy) |
+| 0.5.0 GitHub code searches (CL002, CL005, CL004) | | 1,407 files | Targeted checks of single rules |
+
+In all, about 170 whole repos (roughly 92,600 Python files without tests) and about 8,400 single files from GitHub searches. The file counts for whole repos leave out test folders, `test_*.py` files and virtualenvs; they are rounded because CostLint's own skip rules differ slightly. "The frozen test repos" below usually means the 104. The rescans from 2026-12-12 on (CL001 and CL002 rebuilds, CL003 fixes) also covered the round 9 and 10 repos and the extra clones, about 170 repos in all.
+
 ## Where each rule stands (2026-12-13)
 
 | Rule | Confidence | Latest measurement | Default |
@@ -107,7 +120,7 @@ The old CL001 was wrong on all 17 of its findings in blind rounds 4 to 10: it to
 
 That is 80% of decided findings. In a random sample of 40 loops it stayed silent on, 9 hid a real problem (three of them outer chat loops around an inner agent loop, counted once in the labels). I read each false alarm and miss in the code. The false alarms were loops paced by a queue or a human approval step, limits checked through a flag or a doubling budget, retries of errors that aren't billed (404, context too long), loops that always run once, and helpers that stop the loop when they run out of fallbacks. The misses were handlers that leave only for one special error and retry everything else, a sleep before each retry taken for a schedule, retrying until the reply passes a check, and an agent loop calling a function that sends a global history. After the fixes, on the same files: 65 correct, 2 false alarms (a retry against a configurable server, and a per-tool limit), 2 misses left. These after-fix numbers are not blind.
 
-**Frozen test repos.** On the 172 frozen repos the rebuilt rule reported 61 loops: 40 correct (30 agent loops in learn-claude-code, five retry loops in babyagi, and agent loops in agentops, generative-ai, anthropic-cookbook, deepeval and openai-cookbook) and 21 false alarms. 18 of the false alarms were openai-agents-python examples whose loops wait for a person through helpers defined in another file (`input_with_fallback()`, `confirm_with_fallback()`), `prompt_yes_no()`, `loop.run_in_executor(None, input)` or the SDK's `while result.interruptions:` approval loop. After the fixes it reports 40 loops there, all judged correct. The old CL001 reported 9.
+**Frozen test repos.** On the frozen test repos (the 104, plus the repos of blind rounds 9 and 10 and the round 9 extras, about 170) the rebuilt rule reported 61 loops: 40 correct (30 agent loops in learn-claude-code, five retry loops in babyagi, and agent loops in agentops, generative-ai, anthropic-cookbook, deepeval and openai-cookbook) and 21 false alarms. 18 of the false alarms were openai-agents-python examples whose loops wait for a person through helpers defined in another file (`input_with_fallback()`, `confirm_with_fallback()`), `prompt_yes_no()`, `loop.run_in_executor(None, input)` or the SDK's `while result.interruptions:` approval loop. After the fixes it reports 40 loops there, all judged correct. The old CL001 reported 9.
 
 All verdicts were made by Claude, not by people. CL001 stays off by default and *low* confidence until a fresh blind round confirms the fixes.
 
