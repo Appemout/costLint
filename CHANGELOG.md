@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+Fewer CL003 false alarms and three misses fixed, from the Fix 3 review (a mixed sample of flagged and silent lines judged without knowing which was which).
+
+**CL003 no longer reports**
+- calls to a **fake API server in the same file**: a `BaseHTTPRequestHandler` subclass that answers POST, served by an `HTTPServer` bound to `127.0.0.1`/`localhost` (test and eval probes);
+- OpenAI calls and `ChatOpenAI` models in a file that points the SDK at a **local server through `OPENAI_API_BASE` / `OPENAI_BASE_URL`** (`os.environ[...] = "http://localhost..."`, or a setup note such as `# export OPENAI_API_BASE=http://127.0.0.1:8000/v1`). A `ChatOpenAI(base_url=...)` with its own address is still judged by that address;
+- **speech replies**: `chat.completions.create(..., audio={...})` without `"text"` in `modalities` (text-to-speech style calls);
+- Gemini `generate_content()` in **image-generation code** (a file, class or function named like `image_generator`, `ImageGenerator`, `generate_image`).
+
+**CL003 now reports**
+- a request dict with a type annotation (`request: dict[str, Any] = {...}; create(**request)`);
+- a request dict that is also stored in a log record (`{"request": request}`), which adds no keys;
+- `ChatOpenAI(...)` (and the other uncapped LangChain chat models) reached through a star import (`from helper_functions import *`) in a file that imports LangChain.
+
+**Docs**
+- Corrected the 0.7.0 notes below: they said "the 172 frozen test repos"; it was about 170.
+
 ## 0.7.0 (2026-12-13)
 
 Rebuilt CL001, CL002 and CL004 rules, fewer CL003 false alarms (81% correct in blind round 11, up from about half in round 9), a new `--fail-on LEVEL` option, and CL002 lowered to *medium* severity. **Upgrade note:** CL002 no longer fails `--fail-on-high` or the GitHub Action by default. Since CL001 (the only *high* rule) is off by default, the default settings now report findings without failing. Use `--fail-on medium` or the action's `fail-on: medium` to fail on CL002, CL003 and CL004 findings.
@@ -13,7 +31,7 @@ Rebuilt CL001, CL002 and CL004 rules, fewer CL003 false alarms (81% correct in b
 
   It only counts real LLM calls: SDK endpoints (as for CL003), functions in the same file that make one, LangChain chat models, and functions from elsewhere whose name says so (`ask_llm()`). Method names alone (`agent.run()`, `client.send()`) no longer count. It recognises many more limits: counters compared anywhere that leaves the loop (`if turns >= MAX_TURNS: break`, countdowns, `limits["maxSteps"]`, a flag such as `allow_tools = round < MAX`), deadlines, budgets that double up to a cap, lists that shrink each retry, `while self.remaining:` budgets, helpers that run out of fallbacks (`nxt = next_mode(); if nxt is None: raise`), and loops paced by a person (`input()`, also passed to `run_in_executor`; approval prompts; the Agents SDK's `while result.interruptions:`), a queue (`q = queue.Queue(); q.get()`) or a clock. Retrying only errors that aren't billed (rate limit / quota / 429, unknown model / 404, prompt too long) is not reported.
 
-  Measured on files it wasn't built from: a new GitHub search (670 files from 648 repos with loops around LLM calls, none used while building it). Before the fixes from that round, **55 of 69 decided findings (80%) were correct**, judged by Claude against `benchmark/GUIDELINES.md`. In a random sample of 40 loops it stayed silent on, 9 hid a real problem. The false alarms and most misses from that round are fixed (on the same files: 65 correct, 2 false alarms), so these after-fix numbers are not blind. On the 172 frozen test repos it reported 61 loops before that round's fixes: 40 correct and 21 false alarms, 18 of them in openai-agents-python examples that wait for a person through helpers from another file (`input_with_fallback()`, `prompt_yes_no()`) or `while result.interruptions:` approval loops. After the fixes it reports 40 loops there, all 40 judged correct (the old CL001 reported 9). These were judged by Claude, not people. CL001 stays experimental, off by default and *low* confidence until a fresh blind round confirms them.
+  Measured on files it wasn't built from: a new GitHub search (670 files from 648 repos with loops around LLM calls, none used while building it). Before the fixes from that round, **55 of 69 decided findings (80%) were correct**, judged by Claude against `benchmark/GUIDELINES.md`. In a random sample of 40 loops it stayed silent on, 9 hid a real problem. The false alarms and most misses from that round are fixed (on the same files: 65 correct, 2 false alarms), so these after-fix numbers are not blind. On the frozen test repos (the 104, plus the repos of blind rounds 9 and 10 and the round 9 extras, about 170) it reported 61 loops before that round's fixes: 40 correct and 21 false alarms, 18 of them in openai-agents-python examples that wait for a person through helpers from another file (`input_with_fallback()`, `prompt_yes_no()`) or `while result.interruptions:` approval loops. After the fixes it reports 40 loops there, all 40 judged correct (the old CL001 reported 9). These were judged by Claude, not people. CL001 stays experimental, off by default and *low* confidence until a fresh blind round confirms them.
 
 - **CL002 rebuilt: it now asks what comes *after* the changing value.** A provider caches only an identical prompt start, so a time or ID in the system prompt costs money only when something cacheable follows it. Before, CL002 reported any changing value in the first 250 characters, including one-off prompts that were never cached. Now it reports one only when the chat history follows it in the request, or about 1,000 tokens (4,000 characters) or more of visible fixed text does.
   - **Two kinds of changing value.** Values that change on every request (time of day, request ID, `uuid4()`, random) are reported before either. Values that change per user or conversation (`user_id`, `session_id`, `thread_id`, or data looked up by the user's ID) are reported only before shared fixed text, since that user's own history can't be shared with others anyway. The finding says which: `Changes: on every request` or `per user or conversation`.
