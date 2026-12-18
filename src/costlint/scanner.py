@@ -186,6 +186,22 @@ G4F_IMPORT = re.compile(r"^\s*(?:from|import)\s+g4f\b", re.MULTILINE)
 GOOGLE_SDK_HINT = re.compile(r"google|genai|gemini|vertex|GenerateContent(?:Config|Response)|GenerativeModel", re.IGNORECASE)
 # Image-generation models: output is billed per image, not capped by an output-token limit.
 IMAGE_MODEL_MARKERS = ("-image", "imagen")
+# File, class or function names of image-generation code (image_generator.py, class
+# ImageGenerator, def generate_image): a Gemini generate_content() there returns pictures.
+IMAGE_GENERATION_NAME = re.compile(r"image_?gen|generate_?images?|images?_?generat|text_?to_?image|txt2img")
+# The documented way to point the OpenAI SDK (and LangChain's ChatOpenAI) at another server,
+# set by this file itself: a setup comment (`# export OPENAI_API_BASE=http://127.0.0.1:8000/v1`)
+# or os.environ["OPENAI_BASE_URL"] = "http://localhost:1234/v1". Text inside strings doesn't
+# count (a printed hint such as "export OPENAI_BASE_URL=http://0.0.0.0:4000" for a proxy that
+# forwards to a paid model), nor does 0.0.0.0, the address proxies listen on.
+OPENAI_BASE_ENV_VARS = ("OPENAI_API_BASE", "OPENAI_BASE_URL")
+OPENAI_ENV_LOCAL_COMMENT = re.compile(
+    r"(?:OPENAI_API_BASE|OPENAI_BASE_URL)\s*=\s*['\"]?https?://(?:localhost|127\.0\.0\.1)\b"
+)
+LOCAL_URL = re.compile(r"^https?://(?:localhost|127\.0\.0\.1)\b")
+# A fake API server in the same file: a BaseHTTPRequestHandler subclass that answers POST,
+# served by an HTTPServer bound to this machine. Calls in that file go to the fake.
+LOCAL_BIND_HOSTS = {"127.0.0.1", "localhost", "::1", ""}
 
 # Frameworks whose LLM calls CostLint doesn't check yet. A file importing one is reported
 # so that "no findings" isn't read as "no problems" (display name -> import prefixes).
@@ -620,6 +636,83 @@ def _is_local_client_call(call: ast.Call) -> bool:
     if key_text is not None and (key_text in PLACEHOLDER_KEYS or any(m in key_text for m in PLACEHOLDER_KEY_MARKERS)):
         return True
     return url is not None and any(m in _leading_text(url) for m in LOCAL_HOST_MARKERS)
+
+
+def _sets_local_openai_base(source_code: str, nodes: list[ast.AST]) -> bool:
+    """This file points the OpenAI SDK at a server on this machine (see OPENAI_BASE_ENV_VARS):
+    os.environ["OPENAI_BASE_URL"] = "http://localhost:1234/v1", os.environ.setdefault(...), or a
+    setup comment such as `# export OPENAI_API_BASE=http://127.0.0.1:8000/v1`."""
+    def local(value: ast.expr | None) -> bool:
+        return isinstance(value, ast.Constant) and isinstance(value.value, str) and bool(LOCAL_URL.match(value.value))
+
+    def env_key(value: ast.expr | None) -> bool:
+        return isinstance(value, ast.Constant) and value.value in OPENAI_BASE_ENV_VARS
+
+    for n in nodes:
+        if isinstance(n, ast.Assign) and local(n.value) and any(
+                isinstance(t, ast.Subscript) and _full_name(t.value).endswith("environ") and env_key(t.slice)
+                for t in n.targets):
+            return True
+        if isinstance(n, ast.Call) and _full_name(n.func).rsplit(".", 1)[-1] in ("setdefault", "putenv") \
+                and len(n.args) == 2 and env_key(n.args[0]) and local(n.args[1]):
+            return True
+    if not any(v in source_code for v in OPENAI_BASE_ENV_VARS):
+        return False
+    try:
+        tokens = tokenize.generate_tokens(io.StringIO(source_code).readline)
+        return any(tok.type == tokenize.COMMENT and OPENAI_ENV_LOCAL_COMMENT.search(tok.string) for tok in tokens)
+    except (tokenize.TokenError, SyntaxError):
+        return False
+
+
+def _serves_fake_api_locally(nodes: list[ast.AST]) -> bool:
+    """The file runs its own fake API: a request handler class with do_POST
+    (class Handler(BaseHTTPRequestHandler)) and an HTTP server bound to this machine
+    (ThreadingHTTPServer(("127.0.0.1", 0), Handler)). Its LLM calls go to that fake."""
+    handler = any(
+        isinstance(n, ast.ClassDef)
+        and any(_full_name(b).rsplit(".", 1)[-1].endswith("HTTPRequestHandler") for b in n.bases)
+        and any(isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) and f.name == "do_POST" for f in n.body)
+        for n in nodes
+    )
+    if not handler:
+        return False
+    for n in nodes:
+        if isinstance(n, ast.Call) and _full_name(n.func).rsplit(".", 1)[-1].endswith(("HTTPServer", "TCPServer")) \
+                and n.args and isinstance(n.args[0], ast.Tuple) and n.args[0].elts:
+            host = n.args[0].elts[0]
+            if isinstance(host, ast.Constant) and host.value in LOCAL_BIND_HOSTS:
+                return True
+    return False
+
+
+def _speech_output(node: ast.Call) -> bool:
+    """chat.completions.create(..., audio={"voice": ...}) with no "text" in modalities: the
+    reply is speech (a TTS-style call), not text to cap."""
+    if not any(k.arg == "audio" for k in node.keywords):
+        return False
+    modalities = next((k.value for k in node.keywords if k.arg == "modalities"), None)
+    if modalities is None:
+        return True
+    if isinstance(modalities, (ast.List, ast.Tuple)) and all(
+            isinstance(e, ast.Constant) and isinstance(e.value, str) for e in modalities.elts):
+        return not any(e.value.lower() == "text" for e in modalities.elts)
+    return False
+
+
+# Function-name words of a lookup made for the current question (RAG retrieval, search).
+QUESTION_LOOKUP_TOKENS = {"retrieve", "retrieval", "rag", "search", "similarity"}
+
+
+def _is_question_lookup(node: object) -> bool:
+    """await self._retrieve_context(question), vector_store.similarity_search(q): data looked up
+    for this request, so it differs from one question to the next."""
+    if isinstance(node, ast.Await):
+        node = node.value
+    if not isinstance(node, ast.Call) or not any(isinstance(a, (ast.Name, ast.Attribute)) for a in
+                                                   [*node.args, *(k.value for k in node.keywords)]):
+        return False
+    return bool(_tokens(_full_name(node.func).rsplit(".", 1)[-1]) & QUESTION_LOOKUP_TOKENS)
 
 
 def _class_body_sets_limit(node: ast.ClassDef, options: "ScanOptions") -> bool:
@@ -1194,6 +1287,8 @@ class _CostLeakScanner(ast.NodeVisitor):
                         (self.local_model_objects if local else other_objects).add(_full_name(t))
         self.local_model_objects -= other_objects
         self.uses_g4f = bool(G4F_IMPORT.search(source_code))
+        self.openai_env_local = _sets_local_openai_base(source_code, nodes)
+        self.fake_local_server = _serves_fake_api_locally(nodes)
         self.uses_google_sdk = any(GOOGLE_SDK_HINT.search(name) for name in _code_names(nodes))
 
         # Functions in this module that (transitively) make an LLM call, so that a loop
@@ -1246,6 +1341,23 @@ class _CostLeakScanner(ast.NodeVisitor):
                 for alias in n.names:
                     if alias.name.startswith("langchain"):
                         self.langchain_modules.add(alias.asname or alias.name)
+        # `from helper_functions import *` in a LangChain file: a bare ChatOpenAI(...) that isn't
+        # imported or defined here comes from that star import, almost always re-exported LangChain.
+        star = any(isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names) for n in nodes)
+        imports_langchain = any(
+            (isinstance(n, ast.ImportFrom) and (n.module or "").startswith("langchain"))
+            or (isinstance(n, ast.Import) and any(a.name.startswith("langchain") for a in n.names))
+            for n in nodes
+        )
+        if star and imports_langchain:
+            bound = {a.asname or a.name.split(".")[0] for n in nodes if isinstance(n, (ast.Import, ast.ImportFrom))
+                     for a in n.names}
+            bound |= {n.name for n in nodes if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))}
+            bound |= {t.id for n in nodes if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
+            for n in nodes:
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in LANGCHAIN_UNCAPPED_CHAT_MODELS \
+                        and n.func.id not in bound:
+                    self.langchain_names.setdefault(n.func.id, n.func.id)
         # Subclasses defined in this file (`class MyChat(ChatOpenAI): ...`) build the same model,
         # unless the class body sets an output limit itself.
         for n in nodes:
@@ -1320,6 +1432,8 @@ class _CostLeakScanner(ast.NodeVisitor):
         for n in _walk_shallow(node):
             if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
                 assigned.setdefault(n.targets[0].id, []).append(n.value)
+            elif isinstance(n, ast.AnnAssign) and n.value is not None and isinstance(n.target, ast.Name):
+                assigned.setdefault(n.target.id, []).append(n.value)  # request: dict[str, Any] = {...}
         # Only names assigned once: a reassigned name could hold either value.
         self._local_exprs = {name: values[0] for name, values in assigned.items() if len(values) == 1}
         # Request dicts built here and used only once, by `**name`: their keys are all visible.
@@ -1336,8 +1450,11 @@ class _CostLeakScanner(ast.NodeVisitor):
                 if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in candidates:
                     # params["api_key"] = key: adds a visible key, isn't a use of the dict
                     store = self._const_key_store(n)
+                    holder = self._parents.get(id(n))
                     if store is not None:
                         added.setdefault(n.id, []).append(store)
+                    elif isinstance(holder, ast.Dict) and any(v is n for v in holder.values):
+                        pass  # {"request": request}: a copy kept for a log or a record, no new keys
                     else:
                         loads[n.id] = loads.get(n.id, 0) + 1
             candidates = {
@@ -1564,6 +1681,10 @@ class _CostLeakScanner(ast.NodeVisitor):
                 return None
         if _is_local_client_call(node):
             return None  # a local server (vLLM, LM Studio, Ollama's OpenAI API) or a stub: no token bill
+        if self.fake_local_server:
+            return None  # the file's own fake API server answers
+        if self.openai_env_local and cls == "ChatOpenAI" and not any(k.arg in CLIENT_URL_ARGS for k in node.keywords):
+            return None  # OPENAI_API_BASE / OPENAI_BASE_URL point this file at a local server
         if cls == LANGCHAIN_BEDROCK:
             # Only Amazon Nova models, which ChatBedrock sends through the Converse API uncapped.
             model = next((k.value for k in node.keywords if k.arg in ("model_id", "model")), None)
@@ -2316,14 +2437,15 @@ class _CostLeakScanner(ast.NodeVisitor):
             return  # the value comes from a system-prompt variable: reported where it is built
         appended = self._text_appended_later(node, var)
         follows = None
-        for dynamic, fixed_after, pasted_history in splits:
-            fixed_after += appended
+        for dynamic, fixed_after, pasted_history, cut_short in splits:
+            if not cut_short:
+                fixed_after += appended
             per_user = id(node) in self._built_once or self._is_per_user_value(dynamic)
             history = False
             if not per_user:
-                if follows is None:
+                if follows is None and not cut_short:
                     follows = self._history_follows(node, var)
-                history = pasted_history or follows
+                history = pasted_history or (follows and not cut_short)
             if fixed_after >= MIN_CACHE_CHARS or history:
                 break  # the first changing value with cacheable content after it
         else:
@@ -2391,19 +2513,25 @@ class _CostLeakScanner(ast.NodeVisitor):
                 return all(self._is_local_request(c) for c in calls)
         return False
 
-    def _split_pieces(self, node: ast.expr) -> list[tuple[ast.expr, int, bool]]:
+    def _split_pieces(self, node: ast.expr) -> list[tuple[ast.expr, int, bool, bool]]:
         """For each changing value, in order: (value, fixed characters after it, chat history
-        pasted in after it)."""
+        pasted in after it, cut short). Content after a lookup made for this request's question
+        (report_context = await self._retrieve_context(question)) is never cached anyway, so it
+        isn't counted: the value is "cut short" there."""
         pieces = self._prompt_pieces(node, depth=0)
         out = []
         for i, (kind, item) in enumerate(pieces):
             if kind == "dyn":
-                after = sum(len(t) for k, t in pieces[i + 1:] if k == "text")
+                rest = pieces[i + 1:]
+                cut = next((j for j, (k, t) in enumerate(rest) if k == "val" and _is_question_lookup(t)), None)
+                if cut is not None:
+                    rest = rest[:cut]
+                after = sum(len(t) for k, t in rest if k == "text")
                 history = any(
                     k == "val" and isinstance(t, (ast.Name, ast.Attribute, ast.Subscript, ast.Call))
-                    and self._names_history(t) for k, t in pieces[i + 1:]
+                    and self._names_history(t) for k, t in rest
                 )
-                out.append((item, after, history))
+                out.append((item, after, history, cut is not None))
         return out
 
     def _names_history(self, node: ast.AST) -> bool:
@@ -2953,6 +3081,10 @@ class _CostLeakScanner(ast.NodeVisitor):
         have no per-token bill to cap: a local server or stub client, gpt4free, image models."""
         if self.uses_g4f or self._uses_local_client(node) or self._image_model(node):
             return True
+        if self.fake_local_server or _speech_output(node) or self._in_image_generation_code(node):
+            return True
+        if self.openai_env_local and self._openai_style_endpoint(node):
+            return True
         for keyword in node.keywords:
             if keyword.arg is None:
                 continue
@@ -2987,6 +3119,27 @@ class _CostLeakScanner(ast.NodeVisitor):
             ):
                 return True
         return False
+
+    def _openai_style_endpoint(self, node: ast.Call) -> bool:
+        """chat.completions.create / responses.create / completions.create: the endpoints an
+        OPENAI_BASE_URL (or OPENAI_API_BASE) setting redirects."""
+        endpoint = self._passed_endpoint(node) or node.func
+        parts = [p.lower() for p in _full_name(endpoint).split(".") if p not in RESPONSE_WRAPPERS]
+        return len(parts) >= 2 and parts[-2] in ("completions", "responses", "chatcompletion", "completion")
+
+    def _in_image_generation_code(self, node: ast.Call) -> bool:
+        """A Gemini generate_content() inside image-generation code (image_generator.py, class
+        ImageGenerator, def generate_image): it returns pictures, billed per image."""
+        endpoint = self._passed_endpoint(node) or node.func
+        if _full_name(endpoint).rsplit(".", 1)[-1] not in COMPLETION_FUNCS:
+            return False
+        names = [Path(self.file_path).stem]
+        parent = self._parents.get(id(node))
+        while parent is not None:
+            if isinstance(parent, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                names.append(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", parent.name))
+            parent = self._parents.get(id(parent))
+        return any(IMAGE_GENERATION_NAME.search(n.lower()) for n in names)
 
     def _capped_by_model_config(self, node: ast.Call) -> bool:
         return (

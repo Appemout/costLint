@@ -190,7 +190,6 @@ GoogleCloudPlatform/generative-ai	tools/llmevalkit/pages/4_One_Click_Refiner.py	
 GoogleCloudPlatform/generative-ai	tools/llmevalkit/src/gcp_prompt.py	257	CL003
 GoogleCloudPlatform/generative-ai	vision/sample-apps/genmedia-live/app.py	1466	CL003
 GoogleCloudPlatform/generative-ai	vision/sample-apps/voxplore/eval/run_eval.py	384	CL003
-GoogleCloudPlatform/generative-ai	vision/sample-apps/voxplore/voxplore/genmedia.py	119	CL003
 GoogleCloudPlatform/generative-ai	vision/sample-apps/voxplore/voxplore/genmedia.py	456	CL003
 GoogleCloudPlatform/generative-ai	vision/sample-apps/voxplore/voxplore/genmedia.py	586	CL003
 GoogleCloudPlatform/generative-ai	vision/sample-apps/voxplore/voxplore/genmedia.py	648	CL003
@@ -300,8 +299,6 @@ NirTurjeman/JobAI	src/webtracker/config.py	167	CL005
 NotKhoa03/jarvis-secure	server.py	1121	CL002
 NotKhoa03/jarvis-secure	server.py	1832	CL004
 NousResearch/hermes-agent	evals/output_caps_surfaces.py	36	CL003
-NousResearch/hermes-agent	evals/postmortem/review_probes/credential_identity_probe.py	66	CL003
-NousResearch/hermes-agent	evals/postmortem/review_probes/credential_identity_probe.py	83	CL003
 NousResearch/nomos	solve_agent.py	238	CL003
 OBenner/Auto-Coding	apps/backend/agents/runtime/mcp_bridge.py	127	CL005
 Omer-F-Ylmz/omer-skills	tools/ustalik.py	124	CL005
@@ -562,7 +559,6 @@ arunsanna/mcp-bom	spike/run_spike_v2.py	37	CL005
 ashnaJain373/TartanHacks	main.py	362	CL004
 asoknaren/AIAgentWorkspace	504_litellm_email_phone_toolcall.py	69	CL001
 asoknaren/AIAgentWorkspace	504_litellm_email_phone_toolcall.py	73	CL003
-assafelovic/gpt-researcher	backend/chat/chat.py	232	CL002
 au01909/AI-assisstant-MCP	server.py	90	CL003
 autonomous-ai/openharness	os/tools/build-package.py	112	CL005
 aws-samples/sample-agentic-engineering-framework	sprint-runner/kiro/agentic-layer/tools/sprint_runner.py	238	CL005
@@ -717,7 +713,6 @@ gyroid-eth/orrery-telemetry	hooks/child_tools.py	793	CL005
 halstonblim/ai-job-search	scripts/screening_pipeline_demo.py	113	CL005
 harikrishnan-dev/SqlAgent	src/agent.py	65	CL001
 harikrishnan-dev/SqlAgent	src/agent.py	66	CL003
-harry0703/MoneyPrinterTurbo	app/services/voice.py	2239	CL003
 harshita-0111/ChatwithCoffee	backend.py	40	CL003
 harshita-0111/ChatwithCoffee	backend.py	215	CL001
 headroomlabs-ai/headroom	examples/langchain_demo/run_comparison.py	160	CL003
