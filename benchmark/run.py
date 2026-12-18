@@ -17,6 +17,7 @@ import argparse
 import hashlib
 import json
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -50,6 +51,15 @@ def load_labels() -> list[dict]:
 
 
 GONE = "gone from GitHub (404)"
+RETRIES = 4
+
+
+def _retry_wait(error: urllib.error.HTTPError, attempt: int) -> float:
+    """Seconds to wait before the next try: GitHub's Retry-After when it gives one, else 2, 4, 8, 16."""
+    after = error.headers.get("Retry-After") if error.headers else None
+    if after and after.isdigit():
+        return min(float(after), 60.0)
+    return 2.0 * 2**attempt
 
 
 def fetch(cache: Path, repo: str, sha: str, path: str) -> str | None:
@@ -60,15 +70,21 @@ def fetch(cache: Path, repo: str, sha: str, path: str) -> str | None:
     if not local.exists():
         url = f"https://raw.githubusercontent.com/{repo}/{sha}/{urllib.parse.quote(path)}"
         request = urllib.request.Request(url, headers={"User-Agent": "costlint-benchmark"})
-        try:
-            with urllib.request.urlopen(request, timeout=60) as response:
-                data = response.read()
-        except urllib.error.HTTPError as e:
-            print(f"  could not download {repo}@{sha[:7]}/{path}: {e}", file=sys.stderr)
-            return GONE if e.code == 404 else None
-        except (OSError, ValueError) as e:
-            print(f"  could not download {repo}@{sha[:7]}/{path}: {e}", file=sys.stderr)
-            return None
+        for attempt in range(RETRIES + 1):
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    data = response.read()
+                break
+            except urllib.error.HTTPError as e:
+                # 429 (rate limit) and 5xx are usually gone a few seconds later: wait and try again.
+                if (e.code == 429 or e.code >= 500) and attempt < RETRIES:
+                    time.sleep(_retry_wait(e, attempt))
+                    continue
+                print(f"  could not download {repo}@{sha[:7]}/{path}: {e}", file=sys.stderr)
+                return GONE if e.code == 404 else None
+            except (OSError, ValueError) as e:
+                print(f"  could not download {repo}@{sha[:7]}/{path}: {e}", file=sys.stderr)
+                return None
         local.parent.mkdir(parents=True, exist_ok=True)
         local.write_bytes(data)
     return local.read_bytes().decode("utf-8-sig", errors="replace")
