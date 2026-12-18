@@ -669,6 +669,21 @@ def _speech_output(node: ast.Call) -> bool:
     return False
 
 
+# Function-name words of a lookup made for the current question (RAG retrieval, search).
+QUESTION_LOOKUP_TOKENS = {"retrieve", "retrieval", "rag", "search", "similarity"}
+
+
+def _is_question_lookup(node: object) -> bool:
+    """await self._retrieve_context(question), vector_store.similarity_search(q): data looked up
+    for this request, so it differs from one question to the next."""
+    if isinstance(node, ast.Await):
+        node = node.value
+    if not isinstance(node, ast.Call) or not any(isinstance(a, (ast.Name, ast.Attribute)) for a in
+                                                   [*node.args, *(k.value for k in node.keywords)]):
+        return False
+    return bool(_tokens(_full_name(node.func).rsplit(".", 1)[-1]) & QUESTION_LOOKUP_TOKENS)
+
+
 def _class_body_sets_limit(node: ast.ClassDef, options: "ScanOptions") -> bool:
     """A subclass that sets an output limit itself: `max_tokens: int = 500`, or passes
     max_tokens=... to super().__init__ or anything else in its body."""
@@ -2391,14 +2406,15 @@ class _CostLeakScanner(ast.NodeVisitor):
             return  # the value comes from a system-prompt variable: reported where it is built
         appended = self._text_appended_later(node, var)
         follows = None
-        for dynamic, fixed_after, pasted_history in splits:
-            fixed_after += appended
+        for dynamic, fixed_after, pasted_history, cut_short in splits:
+            if not cut_short:
+                fixed_after += appended
             per_user = id(node) in self._built_once or self._is_per_user_value(dynamic)
             history = False
             if not per_user:
-                if follows is None:
+                if follows is None and not cut_short:
                     follows = self._history_follows(node, var)
-                history = pasted_history or follows
+                history = pasted_history or (follows and not cut_short)
             if fixed_after >= MIN_CACHE_CHARS or history:
                 break  # the first changing value with cacheable content after it
         else:
@@ -2466,19 +2482,25 @@ class _CostLeakScanner(ast.NodeVisitor):
                 return all(self._is_local_request(c) for c in calls)
         return False
 
-    def _split_pieces(self, node: ast.expr) -> list[tuple[ast.expr, int, bool]]:
+    def _split_pieces(self, node: ast.expr) -> list[tuple[ast.expr, int, bool, bool]]:
         """For each changing value, in order: (value, fixed characters after it, chat history
-        pasted in after it)."""
+        pasted in after it, cut short). Content after a lookup made for this request's question
+        (report_context = await self._retrieve_context(question)) is never cached anyway, so it
+        isn't counted: the value is "cut short" there."""
         pieces = self._prompt_pieces(node, depth=0)
         out = []
         for i, (kind, item) in enumerate(pieces):
             if kind == "dyn":
-                after = sum(len(t) for k, t in pieces[i + 1:] if k == "text")
+                rest = pieces[i + 1:]
+                cut = next((j for j, (k, t) in enumerate(rest) if k == "val" and _is_question_lookup(t)), None)
+                if cut is not None:
+                    rest = rest[:cut]
+                after = sum(len(t) for k, t in rest if k == "text")
                 history = any(
                     k == "val" and isinstance(t, (ast.Name, ast.Attribute, ast.Subscript, ast.Call))
-                    and self._names_history(t) for k, t in pieces[i + 1:]
+                    and self._names_history(t) for k, t in rest
                 )
-                out.append((item, after, history))
+                out.append((item, after, history, cut is not None))
         return out
 
     def _names_history(self, node: ast.AST) -> bool:

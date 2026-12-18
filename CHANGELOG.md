@@ -15,6 +15,12 @@ Fewer CL003 false alarms and three misses fixed, from the Fix 3 review (a mixed 
 - a request dict that is also stored in a log record (`{"request": request}`), which adds no keys;
 - `ChatOpenAI(...)` (and the other uncapped LangChain chat models) reached through a star import (`from helper_functions import *`) in a file that imports LangChain.
 
+**CL002 no longer reports**
+- a changing value whose cacheable content is cut short by a lookup made for this question: in `f"Now: {datetime.now()}. Report: {context}"` with `context = await self._retrieve_context(question)` (or a `similarity_search(...)`), everything after the retrieved context differs per question anyway, so moving the time saves almost nothing. Fixed text before the lookup still counts.
+
+**GitHub Action**
+- The default `python-version` is now `3.15` (was `3.12`). CostLint reads code with the grammar of the Python it runs on, so files using newer syntax were skipped: on the test repos, 186 files using Python 3.14's `except A, B:` without brackets. Tests now also run on Python 3.14 and 3.15.
+
 **Docs**
 - Corrected the 0.7.0 notes below: they said "the 172 frozen test repos"; it was about 170.
 

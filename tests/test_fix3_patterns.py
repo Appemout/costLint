@@ -186,3 +186,34 @@ def test_locally_defined_chatopenai_stays_silent():
         "llm = ChatOpenAI(temperature=0)\n"
     )
     assert cl003_lines(code) == []
+
+
+# ---------------------------------------------------------------- CL002: lookup for this question
+
+def cl002_lines(code: str) -> list[int]:
+    compile(code, "<snippet>", "exec")
+    return [f.line_number for f in scan_source(code) if f.rule_id == "CL002"]
+
+
+CHAT = (
+    "from datetime import datetime\n"
+    "from openai import OpenAI\n"
+    "client = OpenAI()\n"
+    "async def chat(self, messages, question):\n"
+    "    context = {lookup}\n"
+    "    system = f'You are a helpful research agent. Now: {{datetime.now()}}. Report: {{context}}'\n"
+    "    return client.chat.completions.create(model='gpt-4o', max_tokens=500,\n"
+    "        messages=[{{'role': 'system', 'content': system}}, *messages])\n"
+)
+
+
+def test_time_before_retrieved_context_is_silent():
+    assert cl002_lines(CHAT.format(lookup="await self._retrieve_context(question)")) == []
+
+
+def test_time_before_similarity_search_is_silent():
+    assert cl002_lines(CHAT.format(lookup="self.store.similarity_search(question)")) == []
+
+
+def test_time_before_fixed_report_still_flags():
+    assert cl002_lines(CHAT.format(lookup="self.load_report()")) == [6]

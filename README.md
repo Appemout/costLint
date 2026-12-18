@@ -284,7 +284,7 @@ To actually block merging, mark the check as **required** in your branch protect
 | `comment` | `true` | Post/update the PR comment |
 | `annotations` | `true` | Show findings on the changed lines of the PR |
 | `upload-sarif` | `false` | Upload findings to GitHub code scanning (Security tab). Needs `security-events: write` in the workflow's `permissions` |
-| `python-version` | `3.12` | Python used to run CostLint |
+| `python-version` | `3.15` | Python used to run CostLint. Files with syntax newer than this Python are skipped (and listed), so use your project's version or newer |
 
 The action reads `[tool.costlint]` from your repository's `pyproject.toml` (including `baseline`) and honours `# costlint: ignore` comments. These come from the PR's own branch, so a PR can silence its own findings by adding an ignore comment, an `ignore` rule or baseline entries, just as it could with any linter's suppressions. Review changes to them like any other code; a CODEOWNERS entry for `pyproject.toml` and the baseline file helps. The old `runs-per-month` input is ignored.
 

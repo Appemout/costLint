@@ -40,8 +40,8 @@ inputs:
     description: 'Deprecated and ignored: CostLint 0.4.0 no longer shows dollar estimates.'
     default: ''
   python-version:
-    description: 'Python used to run CostLint.'
-    default: '3.12'
+    description: 'Python used to run CostLint. CostLint reads code with this Python''s grammar, so use your project''s version or newer.'
+    default: '3.15'
   github-token:
     description: 'Token for the PR comment.'
     default: ${{ github.token }}
