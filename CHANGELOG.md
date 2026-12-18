@@ -8,6 +8,7 @@ Fewer CL003 false alarms and three misses fixed, from the Fix 3 review (a mixed 
 - calls to a **fake API server in the same file**: a `BaseHTTPRequestHandler` subclass that answers POST, served by an `HTTPServer` bound to `127.0.0.1`/`localhost` (test and eval probes);
 - OpenAI calls and `ChatOpenAI` models in a file that points the SDK at a **local server through `OPENAI_API_BASE` / `OPENAI_BASE_URL`** (`os.environ[...] = "http://localhost..."` or `os.environ.setdefault(...)`, or a setup comment such as `# export OPENAI_API_BASE=http://127.0.0.1:8000/v1`). Text inside strings (a printed proxy hint) and `0.0.0.0` don't count: a local proxy can forward to a paid model. A `ChatOpenAI(base_url=...)` with its own address is still judged by that address;
 - **speech replies**: `chat.completions.create(..., audio={...})` without `"text"` in `modalities` (text-to-speech style calls);
+- **image generation through an OpenAI-style chat call**: `modalities` containing `"image"` (`["text", "image"]`), as image providers on OpenRouter-style APIs use (blind round 12);
 - Gemini `generate_content()` in **image-generation code** (a file, class or function named like `image_generator`, `ImageGenerator`, `generate_image`).
 
 **CL003 now reports**

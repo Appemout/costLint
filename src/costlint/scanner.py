@@ -715,6 +715,16 @@ def _is_question_lookup(node: object) -> bool:
     return bool(_tokens(_full_name(node.func).rsplit(".", 1)[-1]) & QUESTION_LOOKUP_TOKENS)
 
 
+def _image_output(node: ast.Call) -> bool:
+    """chat.completions.create(..., modalities=["text", "image"]): an image-generation request
+    (Gemini image models through an OpenAI-style API, OpenRouter); the reply is a picture,
+    billed per image, with at most a short caption."""
+    modalities = next((k.value for k in node.keywords if k.arg == "modalities"), None)
+    return isinstance(modalities, (ast.List, ast.Tuple)) and any(
+        isinstance(e, ast.Constant) and isinstance(e.value, str) and e.value.lower() == "image"
+        for e in modalities.elts)
+
+
 def _class_body_sets_limit(node: ast.ClassDef, options: "ScanOptions") -> bool:
     """A subclass that sets an output limit itself: `max_tokens: int = 500`, or passes
     max_tokens=... to super().__init__ or anything else in its body."""
@@ -3081,7 +3091,8 @@ class _CostLeakScanner(ast.NodeVisitor):
         have no per-token bill to cap: a local server or stub client, gpt4free, image models."""
         if self.uses_g4f or self._uses_local_client(node) or self._image_model(node):
             return True
-        if self.fake_local_server or _speech_output(node) or self._in_image_generation_code(node):
+        if self.fake_local_server or _speech_output(node) or _image_output(node) \
+                or self._in_image_generation_code(node):
             return True
         if self.openai_env_local and self._openai_style_endpoint(node):
             return True
