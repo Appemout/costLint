@@ -189,12 +189,16 @@ IMAGE_MODEL_MARKERS = ("-image", "imagen")
 # File, class or function names of image-generation code (image_generator.py, class
 # ImageGenerator, def generate_image): a Gemini generate_content() there returns pictures.
 IMAGE_GENERATION_NAME = re.compile(r"image_?gen|generate_?images?|images?_?generat|text_?to_?image|txt2img")
-# The documented way to point the OpenAI SDK (and LangChain's ChatOpenAI) at another server:
-# `export OPENAI_API_BASE=http://127.0.0.1:8000/v1` in a comment or README-style note, or
-# os.environ["OPENAI_BASE_URL"] = "http://localhost:1234/v1" in the code.
-OPENAI_ENV_LOCAL = re.compile(
-    r"(?:OPENAI_API_BASE|OPENAI_BASE_URL)['\"]?[\]\s=:,]*['\"]?https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0)\b"
+# The documented way to point the OpenAI SDK (and LangChain's ChatOpenAI) at another server,
+# set by this file itself: a setup comment (`# export OPENAI_API_BASE=http://127.0.0.1:8000/v1`)
+# or os.environ["OPENAI_BASE_URL"] = "http://localhost:1234/v1". Text inside strings doesn't
+# count (a printed hint such as "export OPENAI_BASE_URL=http://0.0.0.0:4000" for a proxy that
+# forwards to a paid model), nor does 0.0.0.0, the address proxies listen on.
+OPENAI_BASE_ENV_VARS = ("OPENAI_API_BASE", "OPENAI_BASE_URL")
+OPENAI_ENV_LOCAL_COMMENT = re.compile(
+    r"(?:OPENAI_API_BASE|OPENAI_BASE_URL)\s*=\s*['\"]?https?://(?:localhost|127\.0\.0\.1)\b"
 )
+LOCAL_URL = re.compile(r"^https?://(?:localhost|127\.0\.0\.1)\b")
 # A fake API server in the same file: a BaseHTTPRequestHandler subclass that answers POST,
 # served by an HTTPServer bound to this machine. Calls in that file go to the fake.
 LOCAL_BIND_HOSTS = {"127.0.0.1", "localhost", "::1", ""}
@@ -632,6 +636,33 @@ def _is_local_client_call(call: ast.Call) -> bool:
     if key_text is not None and (key_text in PLACEHOLDER_KEYS or any(m in key_text for m in PLACEHOLDER_KEY_MARKERS)):
         return True
     return url is not None and any(m in _leading_text(url) for m in LOCAL_HOST_MARKERS)
+
+
+def _sets_local_openai_base(source_code: str, nodes: list[ast.AST]) -> bool:
+    """This file points the OpenAI SDK at a server on this machine (see OPENAI_BASE_ENV_VARS):
+    os.environ["OPENAI_BASE_URL"] = "http://localhost:1234/v1", os.environ.setdefault(...), or a
+    setup comment such as `# export OPENAI_API_BASE=http://127.0.0.1:8000/v1`."""
+    def local(value: ast.expr | None) -> bool:
+        return isinstance(value, ast.Constant) and isinstance(value.value, str) and bool(LOCAL_URL.match(value.value))
+
+    def env_key(value: ast.expr | None) -> bool:
+        return isinstance(value, ast.Constant) and value.value in OPENAI_BASE_ENV_VARS
+
+    for n in nodes:
+        if isinstance(n, ast.Assign) and local(n.value) and any(
+                isinstance(t, ast.Subscript) and _full_name(t.value).endswith("environ") and env_key(t.slice)
+                for t in n.targets):
+            return True
+        if isinstance(n, ast.Call) and _full_name(n.func).rsplit(".", 1)[-1] in ("setdefault", "putenv") \
+                and len(n.args) == 2 and env_key(n.args[0]) and local(n.args[1]):
+            return True
+    if not any(v in source_code for v in OPENAI_BASE_ENV_VARS):
+        return False
+    try:
+        tokens = tokenize.generate_tokens(io.StringIO(source_code).readline)
+        return any(tok.type == tokenize.COMMENT and OPENAI_ENV_LOCAL_COMMENT.search(tok.string) for tok in tokens)
+    except (tokenize.TokenError, SyntaxError):
+        return False
 
 
 def _serves_fake_api_locally(nodes: list[ast.AST]) -> bool:
@@ -1256,7 +1287,7 @@ class _CostLeakScanner(ast.NodeVisitor):
                         (self.local_model_objects if local else other_objects).add(_full_name(t))
         self.local_model_objects -= other_objects
         self.uses_g4f = bool(G4F_IMPORT.search(source_code))
-        self.openai_env_local = bool(OPENAI_ENV_LOCAL.search(source_code))
+        self.openai_env_local = _sets_local_openai_base(source_code, nodes)
         self.fake_local_server = _serves_fake_api_locally(nodes)
         self.uses_google_sdk = any(GOOGLE_SDK_HINT.search(name) for name in _code_names(nodes))
 

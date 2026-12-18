@@ -217,3 +217,26 @@ def test_time_before_similarity_search_is_silent():
 
 def test_time_before_fixed_report_still_flags():
     assert cl002_lines(CHAT.format(lookup="self.load_report()")) == [6]
+
+
+def test_printed_proxy_hint_does_not_hide_paid_call():
+    # cwhy: a printed setup hint for a LiteLLM proxy that forwards to paid Bedrock
+    code = (
+        "import openai\n"
+        "def run(args, conversation):\n"
+        "    print('export OPENAI_BASE_URL=http://0.0.0.0:4000')\n"
+        "    print('export OPENAI_BASE_URL=http://localhost:4000')\n"
+        "    client = openai.OpenAI()\n"
+        "    return client.responses.create(model=args.llm, input=conversation)\n"
+    )
+    assert cl003_lines(code) == [6]
+
+
+def test_environ_setdefault_local_base_url_is_silent():
+    code = (
+        "import os\n"
+        "from openai import OpenAI\n"
+        "os.environ.setdefault('OPENAI_API_BASE', 'http://127.0.0.1:8000/v1')\n"
+        "OpenAI().chat.completions.create(model='m', messages=[])\n"
+    )
+    assert cl003_lines(code) == []

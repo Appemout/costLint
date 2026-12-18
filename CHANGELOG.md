@@ -6,7 +6,7 @@ Fewer CL003 false alarms and three misses fixed, from the Fix 3 review (a mixed 
 
 **CL003 no longer reports**
 - calls to a **fake API server in the same file**: a `BaseHTTPRequestHandler` subclass that answers POST, served by an `HTTPServer` bound to `127.0.0.1`/`localhost` (test and eval probes);
-- OpenAI calls and `ChatOpenAI` models in a file that points the SDK at a **local server through `OPENAI_API_BASE` / `OPENAI_BASE_URL`** (`os.environ[...] = "http://localhost..."`, or a setup note such as `# export OPENAI_API_BASE=http://127.0.0.1:8000/v1`). A `ChatOpenAI(base_url=...)` with its own address is still judged by that address;
+- OpenAI calls and `ChatOpenAI` models in a file that points the SDK at a **local server through `OPENAI_API_BASE` / `OPENAI_BASE_URL`** (`os.environ[...] = "http://localhost..."` or `os.environ.setdefault(...)`, or a setup comment such as `# export OPENAI_API_BASE=http://127.0.0.1:8000/v1`). Text inside strings (a printed proxy hint) and `0.0.0.0` don't count: a local proxy can forward to a paid model. A `ChatOpenAI(base_url=...)` with its own address is still judged by that address;
 - **speech replies**: `chat.completions.create(..., audio={...})` without `"text"` in `modalities` (text-to-speech style calls);
 - Gemini `generate_content()` in **image-generation code** (a file, class or function named like `image_generator`, `ImageGenerator`, `generate_image`).
 
@@ -20,6 +20,10 @@ Fewer CL003 false alarms and three misses fixed, from the Fix 3 review (a mixed 
 
 **GitHub Action**
 - The default `python-version` is now `3.15` (was `3.12`). CostLint reads code with the grammar of the Python it runs on, so files using newer syntax were skipped: on the test repos, 186 files using Python 3.14's `except A, B:` without brackets. Tests now also run on Python 3.14 and 3.15.
+
+**Answer key (benchmark)**
+- Files whose repo was deleted from GitHub (404) are left out of the score and the comparison, with a note, instead of failing CI on every run (two repos were deleted: ai-proc-agent-bot and figma-flow). Other download errors still fail.
+- gpt-researcher `backend/chat/chat.py:232` (CL002) relabeled from correct to false alarm, as the blind Fix 3 review judged it; the old verdict is kept in `other_judgments`.
 
 **Docs**
 - Corrected the 0.7.0 notes below: they said "the 172 frozen test repos"; it was about 170.

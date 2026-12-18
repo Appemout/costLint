@@ -17,6 +17,7 @@ import argparse
 import hashlib
 import json
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict
@@ -48,8 +49,12 @@ def load_labels() -> list[dict]:
     return labels
 
 
+GONE = "gone from GitHub (404)"
+
+
 def fetch(cache: Path, repo: str, sha: str, path: str) -> str | None:
-    """The file's text at that commit, from the cache or raw.githubusercontent.com."""
+    """The file's text at that commit, from the cache or raw.githubusercontent.com.
+    Returns GONE when GitHub answers 404 (the repo or commit was deleted), None on other errors."""
     # A short hashed name: repo/commit/path can exceed Windows' 260-character path limit.
     local = cache / (hashlib.sha256(f"{repo}/{sha}/{path}".encode()).hexdigest()[:32] + ".py")
     if not local.exists():
@@ -58,6 +63,9 @@ def fetch(cache: Path, repo: str, sha: str, path: str) -> str | None:
         try:
             with urllib.request.urlopen(request, timeout=60) as response:
                 data = response.read()
+        except urllib.error.HTTPError as e:
+            print(f"  could not download {repo}@{sha[:7]}/{path}: {e}", file=sys.stderr)
+            return GONE if e.code == 404 else None
         except (OSError, ValueError) as e:
             print(f"  could not download {repo}@{sha[:7]}/{path}: {e}", file=sys.stderr)
             return None
@@ -74,8 +82,8 @@ def scan_all(labels: list[dict], cache: Path) -> tuple[set[tuple], dict[tuple, s
     found: set[tuple] = set()
     problems: dict[tuple, str] = {}
     for (repo, _sha, path), source in zip(files, sources):
-        if source is None:
-            problems[(repo, path)] = "download failed"
+        if source is None or source is GONE:
+            problems[(repo, path)] = GONE if source is GONE else "download failed"
             continue
         result = scan_file_source(source, path)
         if result.skipped:
@@ -164,12 +172,22 @@ def main() -> int:
     found, problems = scan_all(labels, Path(args.cache))
     for (repo, path), why in sorted(problems.items()):
         print(f"  not checked: {repo} {path}: {why}")
+    # Files deleted from GitHub can't be checked any more: leave their labels and expected
+    # findings out (and keep the expected rows on --update), instead of failing every run.
+    gone = {k for k, why in problems.items() if why == GONE}
+    if gone:
+        print(f"  {len(gone)} file(s) gone from GitHub are left out of the score and the comparison "
+              f"(a cached copy in --cache still checks them).")
+    labels = [l for l in labels if (l["repo"], l["path"]) not in gone]
+    expected = read_expected()
+    kept = {k for k in expected if (k[0], k[1]) in gone}
+    expected -= kept
     score(labels, found)
     if args.update:
-        write_expected(found)
-        print(f"\nWrote {EXPECTED.name} ({len(found)} findings).")
+        write_expected(found | kept)
+        print(f"\nWrote {EXPECTED.name} ({len(found | kept)} findings).")
         return 0
-    changed = show_changes(labels, found, read_expected())
+    changed = show_changes(labels, found, expected)
     if args.check and (changed or any(why == "download failed" for why in problems.values())):
         print("\nResults changed. If the change is intended, run with --update and commit expected.tsv.")
         return 1
