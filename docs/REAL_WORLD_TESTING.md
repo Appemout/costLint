@@ -29,6 +29,25 @@ In all, about 170 whole repos (roughly 92,600 Python files without tests) and ab
 
 Most numbers were judged by Claude, not by independent reviewers; rounds 5 and 6 were also labeled by GPT (Cohen's kappa 0.84). The sections below give each measurement, newest first.
 
+## Blind round 12 (2026-12-18)
+
+The code on `main` after the Fix 3 changes (PR #57, commit 09fb954), run on Python 3.15, scanned 20 repos it had never seen, picked by the same rule as rounds 9 to 11 and fixed before any scan: Python repos with more than 300 stars on the GitHub topics llm, ai-agent, rag, openai, langchain, llm-agent and agentic-ai, updated in the last six months, not used in any earlier round, rule search or answer-key label (about 5,560 repos excluded), skipping the same inference engines, and importing an LLM SDK; the first 20 by stars. They include ragas, phoenix, bisheng, gorilla, txtai, ms-swift, PentestGPT, browser-use web-ui, FlagEmbedding and LMCache.
+
+It scanned about 11,400 files (9 skipped, no crashes) and reported 94 CL003 findings in 12 of the 20 repos, and nothing for the other rules.
+
+**Judging was blind to what CostLint reported.** We sampled up to 5 random CL003 findings per repo (46) and 30 LLM calls CostLint was silent on (at most 2 per repo), shuffled them together and split them among four Claude judges, who saw only the location and the rule's question.
+
+| | Sites | Result |
+|---|---:|---|
+| CL003 findings | 46 | 42 correct (91%, 95% CI 80 to 97%), 4 false alarms |
+| CL003 silent calls | 30 | 25 rightly silent, 4 misses, 1 unsure |
+
+Weighting each repo by its number of findings gives about 95%. The false alarms: two image-generation calls in banana-slides (`modalities=["text", "image"]`, fixed below), a ChatGPT-subscription backend in Horizon (no per-token bill; the owner judged it a real problem, see below), and a Fireworks call that one judge called capped by a provider default of about 2,000 tokens. That default is not in Fireworks' API reference (`max_tokens` has no default there; it is only lowered to fit the context window), so this one is more likely correct: 43 of 46 (93%). The misses: three API handlers (gorilla, PentestGPT) whose callers in other functions never pass a limit, and a LangChain model built with `**model_kwargs` whose default has no limit (FlagEmbedding). All four need context from outside the call (other functions or callers) and are left for whole-project analysis.
+
+**Human check.** The project owner judged 15 of the round's sites, picked at random (fixed seed), in a sheet that showed 50 lines of code around each call but not whether CostLint had reported it. They decided 11 (4 not sure: the client is built elsewhere) and agreed with the Claude judges on 10 of 11; the difference was Horizon's ChatGPT-subscription call (owner: a real problem). Against the owner's answers, CostLint was right on 10 of 11: 5 of 6 findings were real problems (the miss was a banana-slides image call, fixed below) and all 5 silent calls were rightly silent.
+
+**Fixed after the round** (regression tests in `tests/test_blind12_patterns.py`): CL003 treats `modalities` containing `"image"` as image generation. On the 168 frozen repos plus round 12 this removes exactly the two banana-slides findings and changes nothing else.
+
 ## Blind round 11 (2026-12-13)
 
 The code on `main` after the CL001 to CL005 rebuilds and the CL003 miss fixes (commit b92b9c2) scanned 20 repos it had never seen, picked by the same rule as rounds 9 and 10, fixed before any scan: Python repos with more than 300 stars on the GitHub topics llm, ai-agent, rag, openai, langchain, llm-agent and agentic-ai, updated in the last six months, not used in any earlier round or rule search (about 5,500 repos excluded), skipping the same inference engines as before, and importing an LLM SDK; the first 20 by stars. They include kotaemon, MaxKB, DB-GPT, deepwiki-open, WrenAI, Memori, DocsGPT, pr-agent, parlant, awesome-ai-apps and mlc-llm.
