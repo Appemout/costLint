@@ -31,7 +31,7 @@ Most numbers were judged by Claude, not by independent reviewers; rounds 5 and 6
 
 ## Blind round 12 (2026-12-18)
 
-The code on `main` after the Fix 3 changes (PR #57, commit 09fb954), run on Python 3.15, scanned 20 repos it had never seen, picked by the same rule as rounds 9 to 11 and fixed before any scan (`results/select_blind12.sh`): Python repos with more than 300 stars on the GitHub topics llm, ai-agent, rag, openai, langchain, llm-agent and agentic-ai, updated in the last six months, not used in any earlier round, rule search or answer-key label (about 5,560 repos excluded), skipping the same inference engines, and importing an LLM SDK; the first 20 by stars. They include ragas, phoenix, bisheng, gorilla, txtai, ms-swift, PentestGPT, browser-use web-ui, FlagEmbedding and LMCache.
+The code on `main` after the Fix 3 changes (PR #57, commit 09fb954), run on Python 3.15, scanned 20 repos it had never seen, picked by the same rule as rounds 9 to 11 and fixed before any scan: Python repos with more than 300 stars on the GitHub topics llm, ai-agent, rag, openai, langchain, llm-agent and agentic-ai, updated in the last six months, not used in any earlier round, rule search or answer-key label (about 5,560 repos excluded), skipping the same inference engines, and importing an LLM SDK; the first 20 by stars. They include ragas, phoenix, bisheng, gorilla, txtai, ms-swift, PentestGPT, browser-use web-ui, FlagEmbedding and LMCache.
 
 It scanned about 11,400 files (9 skipped, no crashes) and reported 94 CL003 findings in 12 of the 20 repos, and nothing for the other rules.
 
