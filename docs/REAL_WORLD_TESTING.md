@@ -4,24 +4,24 @@ CostLint's rules are heuristics, so we measured them on real code rather than on
 
 Judged findings from these rounds are kept as an answer key in [benchmark/](../benchmark/README.md), which CI runs on every pull request.
 
-## What we tested (as of 2026-12-13)
+## What we tested (as of 2026-12-18)
 
 | Test set | Repos | Python files (not counting tests) | Used for |
 |---|---:|---:|---|
 | Frozen test repos (rounds 1 to 8, 10 LangChain apps, ai-hedge-fund and AI_Tutor) | 104 | about 42,500 | Before/after rescans of every change; blind rounds 1 to 8 |
-| Blind rounds 9, 10 and 11 | 60 (20 each) | about 45,700 | Blind accuracy of the released or pre-release code |
+| Blind rounds 9, 10, 11 and 12 | 80 (20 each) | about 57,100 | Blind accuracy of the released or pre-release code |
 | Extra round 9 clones | 4 | about 4,400 | Cloned for round 9 but not in its 20 after the selection was redone; only in rescans |
 | GitHub code searches to check rebuilt rules (CL001, CL002, CL004, CL005) | about 3,000 | 3,232 files | Blind checks of each rebuilt rule (sections below) |
 | GitHub code searches to build rules | over 2,400 (CL001 not counted by repo) | 3,795 files | Finding the patterns each rebuilt rule looks for (not counted as accuracy) |
 | 0.5.0 GitHub code searches (CL002, CL005, CL004) | | 1,407 files | Targeted checks of single rules |
 
-In all, about 170 whole repos (roughly 92,600 Python files without tests) and about 8,400 single files from GitHub searches. The file counts for whole repos leave out test folders, `test_*.py` files and virtualenvs; they are rounded because CostLint's own skip rules differ slightly. "The frozen test repos" below usually means the 104. The rescans from 2026-12-12 on (CL001 and CL002 rebuilds, CL003 fixes) also covered the round 9 and 10 repos and the extra clones, about 170 repos in all.
+In all, about 190 whole repos (roughly 104,000 Python files without tests) and about 8,400 single files from GitHub searches. The file counts for whole repos leave out test folders, `test_*.py` files and virtualenvs; they are rounded because CostLint's own skip rules differ slightly. "The frozen test repos" below usually means the 104. The rescans from 2026-12-12 on (CL001 and CL002 rebuilds, CL003 fixes) also covered the round 9 and 10 repos and the extra clones, about 170 repos in all; from 2026-12-18 also round 12, 188 repos.
 
 ## Where each rule stands (2026-12-13)
 
 | Rule | Confidence | Latest measurement | Default |
 |---|---|---|---|
-| CL003 missing output limit | medium (was high until round 9) | 81% (25 of 31), blind round 11 on 20 new repos (about 94% weighted by each repo's findings); 51% (23 of 45 decided) in round 9 with 0.6.0; 88% (22 of 25) in round 8 | on |
+| CL003 missing output limit | medium (was high until round 9) | 91% (42 of 46), blind round 12 on 20 new repos (about 95% weighted by each repo's findings); 81% (25 of 31) in round 11 (about 94% weighted); 51% (23 of 45 decided) in round 9 with 0.6.0; 88% (22 of 25) in round 8 | on |
 | CL002 prompt cache | medium | rebuilt: 64% (7 of 11 decided) on 868 new GitHub files before that round's fixes; 7 of 7 on the frozen test repos | on |
 | CL005 browser MCP | medium | 84% (81 of 97 decided) on 380 new GitHub files; 79% (92 of 116) with 0.6.0's rule on the build search | on |
 | CL004 top-tier model for a simple task | medium (was unverified) | rebuilt: 73% (30 of 41 decided) on 1,314 new GitHub files before that round's fixes | on |

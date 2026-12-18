@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.7.1 (2026-12-18)
 
-Fewer CL003 false alarms and three misses fixed, from the Fix 3 review (a mixed sample of flagged and silent lines judged without knowing which was which).
+Fewer CL003 false alarms and three misses fixed, from the Fix 3 review (a mixed sample of flagged and silent lines judged without knowing which was which), and the GitHub Action now runs on Python 3.15. In blind round 12 (20 repos CostLint had never seen, scanned before the image fix below), **42 of 46 sampled CL003 findings (91%) were correct**, judged by Claude without being told which calls were reported; about 95% weighted by each repo's findings. The project owner's check of 15 random sites agreed with those judges on 10 of 11 decided sites.
 
 **CL003 no longer reports**
 - calls to a **fake API server in the same file**: a `BaseHTTPRequestHandler` subclass that answers POST, served by an `HTTPServer` bound to `127.0.0.1`/`localhost` (test and eval probes);
