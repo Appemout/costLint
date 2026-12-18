@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -69,7 +70,11 @@ def fetch(cache: Path, repo: str, sha: str, path: str) -> str | None:
     local = cache / (hashlib.sha256(f"{repo}/{sha}/{path}".encode()).hexdigest()[:32] + ".py")
     if not local.exists():
         url = f"https://raw.githubusercontent.com/{repo}/{sha}/{urllib.parse.quote(path)}"
-        request = urllib.request.Request(url, headers={"User-Agent": "costlint-benchmark"})
+        headers = {"User-Agent": "costlint-benchmark"}
+        # In CI the workflow's read-only token raises GitHub's rate limit for these downloads.
+        if os.environ.get("GITHUB_TOKEN"):
+            headers["Authorization"] = f"token {os.environ['GITHUB_TOKEN']}"
+        request = urllib.request.Request(url, headers=headers)
         for attempt in range(RETRIES + 1):
             try:
                 with urllib.request.urlopen(request, timeout=60) as response:
@@ -93,7 +98,7 @@ def fetch(cache: Path, repo: str, sha: str, path: str) -> str | None:
 def scan_all(labels: list[dict], cache: Path) -> tuple[set[tuple], dict[tuple, str]]:
     """Findings in every labeled file as (repo, path, line, rule), and files that couldn't be checked."""
     files = sorted({(l["repo"], l["sha"], l["path"]) for l in labels})
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         sources = list(pool.map(lambda f: fetch(cache, *f), files))
     found: set[tuple] = set()
     problems: dict[tuple, str] = {}

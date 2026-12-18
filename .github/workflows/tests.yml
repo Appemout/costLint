@@ -93,4 +93,6 @@ jobs:
         run: pip install -e .
 
       - name: Score CostLint against the answer key
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: python benchmark/run.py --check
