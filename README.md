@@ -9,7 +9,7 @@
 - **Static, free and quiet.** The scanner uses Python's `ast` module. By default nothing leaves your machine, no AI credits are spent and no files are written: results go to the terminal.
 - **Facts, not guesses.** Each finding shows what CostLint read in the code: the model, the call, the value that breaks the prompt cache, the loop with no limit. There are no dollar estimates, because your traffic and prices aren't in the code ([why](https://github.com/Appemout/costLint/blob/main/docs/COST_MODEL.md)).
 - **Easy to tune.** Silence a false alarm with `# costlint: ignore[CL003]`, or turn rules off and skip paths in `pyproject.toml`.
-- **CI-ready.** A GitHub Action (`uses: Appemout/costLint@v0.7.0`) scans only the files a PR changes, posts a comment, and fails the check on high-severity findings (or on medium too, with `fail-on: medium`).
+- **CI-ready.** A GitHub Action (`uses: Appemout/costLint@v0.7.1`) scans only the files a PR changes, posts a comment, and fails the check on high-severity findings (or on medium too, with `fail-on: medium`).
 - **Optional auto-fix.** With `--fix`, a Copilot SDK patcher proposes a refactor and checks that it parses and won't crash on a `str.format()` call. If it can't produce a safe patch, it falls back to TODO comments.
 
 ---
@@ -26,9 +26,9 @@
 
 **Which findings fail a check.** Only CL001 is high severity, and it is off by default. So with the default settings, `--fail-on-high`, the pre-commit hook and the GitHub Action report findings but don't fail. To fail on CL002, CL003 and CL004 findings too, use `--fail-on medium` (CLI and pre-commit) or `fail-on: medium` (GitHub Action). CL002 was high severity until 0.7.0.
 
-All rules are heuristics. They are tuned to avoid noise, but they will sometimes miss leaks or flag intended code. See [real-world testing](https://github.com/Appemout/costLint/blob/main/docs/REAL_WORLD_TESTING.md) for results on 104 open-source AI repos (about 42,500 Python files, not counting tests), 60 more in blind rounds 9 to 11 (about 45,700 files), and about 8,400 files found by GitHub code searches to build and check single rules. On code it hadn't been tuned on, two independent AI reviewers (Claude and GPT, agreeing at Cohen's kappa 0.84) found **89 to 93% of findings correct** in blind rounds 5 and 6. In blind round 8 (18 new repos, scanned with 0.5.0 from PyPI), **22 of 25 CL003 findings (88%)** were correct, judged by Claude; in blind round 11 (20 new repos, the code before release, judges not told which calls were reported), **25 of 31 (81%)**, about 94% weighted by each repo's findings. Almost all findings are CL003, which is also most of what CostLint reports. The other rules are less certain: in 0.5.0's targeted searches, 53% of CL002 findings were real cost problems (15 findings); the rebuilt CL002 was right on 7 of 11 decided findings (64%) on 868 new GitHub files before that round's fixes and 83% of CL005 findings were real browser MCP configurations (30 sampled; 84% of 97 decided in a later blind search); CL004 was rebuilt to need a sign of a simple task in the code: on 1,314 new GitHub files, 30 of 41 decided findings (73%) were correct before that round's fixes; and CL001 was wrong in all 17 of its findings in blind rounds 4 to 10, so it was rebuilt: on 670 new files from a fresh GitHub search, 55 of 69 decided findings (80%) of the rebuilt rule were correct before that round's fixes. These were judged by Claude, not by independent reviewers. Every false alarm we could fix without context from outside the file was fixed and covered by a regression test.
+All rules are heuristics. They are tuned to avoid noise, but they will sometimes miss leaks or flag intended code. See [real-world testing](https://github.com/Appemout/costLint/blob/main/docs/REAL_WORLD_TESTING.md) for results on 104 open-source AI repos (about 42,500 Python files, not counting tests), 80 more in blind rounds 9 to 12 (about 57,100 files), and about 8,400 files found by GitHub code searches to build and check single rules. On code it hadn't been tuned on, two independent AI reviewers (Claude and GPT, agreeing at Cohen's kappa 0.84) found **89 to 93% of findings correct** in blind rounds 5 and 6. In blind round 8 (18 new repos, scanned with 0.5.0 from PyPI), **22 of 25 CL003 findings (88%)** were correct, judged by Claude; in blind round 11 (20 new repos, the code before release, judges not told which calls were reported), **25 of 31 (81%)**, about 94% weighted by each repo's findings; in blind round 12 (20 more new repos, the code before 0.7.1, same method), **42 of 46 (91%)**, about 95% weighted, and the project owner's check of 15 random sites agreed with the judges on 10 of 11. Almost all findings are CL003, which is also most of what CostLint reports. The other rules are less certain: in 0.5.0's targeted searches, 53% of CL002 findings were real cost problems (15 findings); the rebuilt CL002 was right on 7 of 11 decided findings (64%) on 868 new GitHub files before that round's fixes and 83% of CL005 findings were real browser MCP configurations (30 sampled; 84% of 97 decided in a later blind search); CL004 was rebuilt to need a sign of a simple task in the code: on 1,314 new GitHub files, 30 of 41 decided findings (73%) were correct before that round's fixes; and CL001 was wrong in all 17 of its findings in blind rounds 4 to 10, so it was rebuilt: on 670 new files from a fresh GitHub search, 55 of 69 decided findings (80%) of the rebuilt rule were correct before that round's fixes. These were judged by Claude, not by independent reviewers. Every false alarm we could fix without context from outside the file was fixed and covered by a regression test.
 
-Each finding shows its rule's **confidence**: CL002, CL003, CL004 and CL005 are *medium* (CL003 was *high* until blind round 9, where 0.6.0 was right on about half its findings; in blind round 11, after the fixes, it was right on 25 of 31 sampled findings (81%), so it stays *medium* until a blind round reaches 90%; CL004 was *unverified* before its rebuild) and CL001 is *low*.
+Each finding shows its rule's **confidence**: CL002, CL003, CL004 and CL005 are *medium* (CL003 was *high* until blind round 9, where 0.6.0 was right on about half its findings; in blind round 11 it was right on 25 of 31 sampled findings (81%) and in blind round 12 on 42 of 46 (91%, 95% confidence interval 80 to 97%); it stays *medium* until a second blind round also reaches 90%; CL004 was *unverified* before its rebuild) and CL001 is *low*.
 
 **CL001 is experimental and off by default.** It was rebuilt after its findings were almost always false alarms; it stays off until a fresh blind round confirms the rebuild. Turn it on with `enable = ["CL001"]` in `[tool.costlint]` or `--enable CL001`. Even then, its low-confidence findings are shown but don't fail `--fail-on-high` or the GitHub Action; set `strict = true` (or `--strict`) to make them block too. The Python API (`scan_source`, `scan_path`) still returns every rule's findings.
 
@@ -176,7 +176,7 @@ To check staged files before every commit with [pre-commit](https://pre-commit.c
 ```yaml
 repos:
   - repo: https://github.com/Appemout/costLint
-    rev: v0.7.0
+    rev: v0.7.1
     hooks:
       - id: costlint
 ```
@@ -264,7 +264,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0          # needed to find the PR's changed files
-      - uses: Appemout/costLint@v0.7.0
+      - uses: Appemout/costLint@v0.7.1
 ```
 
 On every PR the action:
