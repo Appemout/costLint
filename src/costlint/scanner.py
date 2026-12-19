@@ -1132,6 +1132,31 @@ def _built_once_nodes(nodes: list[ast.AST]) -> set[int]:
     return found
 
 
+def _names_in(expr: ast.AST) -> set[str]:
+    return {_full_name(n) for n in ast.walk(expr) if isinstance(n, (ast.Name, ast.Attribute))} - {""}
+
+
+def _limit_parts(test: ast.expr, exits_when_true: bool, is_limit) -> list[ast.expr]:
+    """The parts of a loop-exit test that end the loop on their own.
+
+    `if turns >= 3 and debug: break` leaves only when `debug` is also true, so its comparison is
+    no limit; `while turns < 3 and running:` stops as soon as either is false, so it is one.
+    An `and` that needs every part still counts when the other parts are limits too, or only
+    check the limit's own setting (`if max_turns and turns >= max_turns: break`)."""
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        return _limit_parts(test.operand, not exits_when_true, is_limit)
+    if not isinstance(test, ast.BoolOp):
+        return [test]
+    if isinstance(test.op, ast.Or) == exits_when_true:  # any one part ends the loop
+        return [p for v in test.values for p in _limit_parts(v, exits_when_true, is_limit)]
+    limits = [v for v in test.values if is_limit(v)]
+    limit_names = set().union(*(_names_in(v) for v in limits))
+    others = [v for v in test.values if not any(v is lim for lim in limits)]
+    if limits and all(_names_in(v) and _names_in(v) <= limit_names for v in others):
+        return [p for v in limits for p in _limit_parts(v, exits_when_true, is_limit)]
+    return []
+
+
 class _CostLeakScanner(ast.NodeVisitor):
     """AST visitor implementing the 5 cost leak detection rules."""
 
@@ -1794,7 +1819,16 @@ class _CostLeakScanner(ast.NodeVisitor):
     # ------------------------------------------------------------------ CL001
 
     def _check_unbounded_loop(self, node: ast.While | ast.For | ast.AsyncFor) -> None:
-        if self._has_turn_guard(node) or self._has_counter_guard(node):
+        # A max_turns-style comparison that ends the loop only together with an unrelated
+        # condition (`if turns >= max_turns and debug: break`) is no limit.
+        conditional = {
+            id(c)
+            for test, exits_when_true in self._exit_tests(node)
+            for c in set(ast.walk(test)) - {
+                c for p in _limit_parts(test, exits_when_true, self._has_turn_guard) for c in ast.walk(p)}
+            if isinstance(c, ast.Compare)
+        }
+        if self._has_turn_guard(node, skip=conditional) or self._has_counter_guard(node):
             return  # a turn, attempt or time limit
         if isinstance(node, ast.While) and any(
             isinstance(n, (ast.Name, ast.Attribute)) and _tokens(_full_name(n).rsplit(".", 1)[-1]) & BUDGET_TOKENS
@@ -2013,9 +2047,14 @@ class _CostLeakScanner(ast.NodeVisitor):
         # One step back: `allow_tools = turn < MAX` ... `if not allow_tools: return`.
         flags = {_full_name(t) for n in body_nodes if isinstance(n, ast.Assign) and compares_counter(n.value)
                  for t in n.targets if isinstance(t, ast.Name)}
-        # Only comparisons that can end the loop: in its condition, or in an `if` that leaves it.
-        tests = [node.test] if isinstance(node, ast.While) else []
-        tests += [n.test for n in body_nodes if isinstance(n, ast.If) and _CostLeakScanner._has_exit(n.body)]
+        def is_limit(expr: ast.AST) -> bool:
+            return compares_counter(expr) or _CostLeakScanner._has_turn_guard(expr) or any(
+                isinstance(x, ast.Name) and x.id in flags for x in ast.walk(expr))
+
+        # Only comparisons that can end the loop: in its condition, or in an `if` that leaves it,
+        # and not only together with an unrelated condition (`if turns >= 3 and debug: break`).
+        tests = [p for test, exits_when_true in _CostLeakScanner._exit_tests(node)
+                 for p in _limit_parts(test, exits_when_true, is_limit)]
         if any(isinstance(x, ast.Name) and x.id in flags for t in tests for x in ast.walk(t)):
             return True
         compares = [c for t in tests for c in ast.walk(t) if isinstance(c, ast.Compare)]
@@ -2359,11 +2398,20 @@ class _CostLeakScanner(ast.NodeVisitor):
         return False
 
     @staticmethod
-    def _has_turn_guard(node: ast.AST) -> bool:
+    def _exit_tests(node: ast.While | ast.For | ast.AsyncFor) -> list[tuple[ast.expr, bool]]:
+        """Tests that can end the loop, each with whether it ends it when true: the `while`
+        condition (ends when false) and the test of each `if` whose body leaves the loop."""
+        tests = [(node.test, False)] if isinstance(node, ast.While) else []
+        tests += [(n.test, True) for stmt in node.body for n in ast.walk(stmt)
+                  if isinstance(n, ast.If) and _CostLeakScanner._has_exit(n.body)]
+        return tests
+
+    @staticmethod
+    def _has_turn_guard(node: ast.AST, skip: set[int] | frozenset[int] = frozenset()) -> bool:
         """A comparison against a max_turns-style name on either side, including a settings key
-        (`steps > limits["maxSteps"]`)."""
+        (`steps > limits["maxSteps"]`). Comparisons whose id() is in `skip` don't count."""
         for child in ast.walk(node):
-            if isinstance(child, ast.Compare):
+            if isinstance(child, ast.Compare) and id(child) not in skip:
                 for operand in [child.left, *child.comparators]:
                     for part in ast.walk(operand):
                         if isinstance(part, (ast.Name, ast.Attribute)):
